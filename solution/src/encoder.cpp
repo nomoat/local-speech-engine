@@ -1,10 +1,11 @@
-#include "engine.h"
+#include "streaming.h"
 
 #include <Accelerate/Accelerate.h>
 #include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <utility>
+#include <stdexcept>
 
 namespace asr {
 namespace {
@@ -64,31 +65,48 @@ void rotate(float* x, const float* cosines, const float* sines) {
     std::fill_n(x + 119, 9, 0.f);
 }
 
-void attend(Matrix& x, const AcousticBlock& b, const float* rotary) {
+void attend(Matrix& x, const AcousticBlock& b, const float* rotary,
+            std::vector<float>* history = nullptr) {
     const int n = x.rows;
-    assert(n % 4 == 0 && n <= 8192);
+    const int previous = history ? int(history->size() / (2 * kHidden)) : 0;
+    const int total = previous + n;
+    assert(n % 4 == 0 && total <= 8192);
     Matrix qkv = b.qkv(b.beforeAttention(x));
-    Matrix result(n, kHidden), scores(n, n);
+    Matrix result(n, kHidden), scores(n, total);
+    if (history) history->resize(size_t(total) * 2 * kHidden);
     for (int head = 0; head < 8; ++head) {
         float* q = qkv[0] + head * 128;
         float* k = q + kHidden;
         float* v = k + kHidden;
         for (int i = 0; i < n; ++i) {
-            const float* cosines = rotary + i * 55;
+            const float* cosines = rotary + (previous + i) * 55;
             const float* sines = cosines + 8192 * 55;
             rotate(q + i * qkv.cols, cosines, sines);
             rotate(k + i * qkv.cols, cosines, sines);
         }
-        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, n, n, 128, 1.f / std::sqrt(110.f), q,
-                    qkv.cols, k, qkv.cols, 0, scores[0], n);
-        // Each group of four rows can see its own group and all earlier ones.
-        for (int i = 0; i < n; ++i) {
-            int visible = (i / 4 + 1) * 4;
-            softmax(scores[i], visible);
-            std::fill(scores[i] + visible, scores[i] + n, 0.f);
+        int stride = qkv.cols;
+        if (history) {
+            // Old keys are already rotated with their absolute positions.
+            // Only append this group's keys and values. Queries are ephemeral.
+            stride = 2 * kHidden;
+            float* base = history->data() + head * 128;
+            for (int i = 0; i < n; ++i) {
+                float* row = base + (previous + i) * stride;
+                std::copy_n(k + i * qkv.cols, 128, row);
+                std::copy_n(v + i * qkv.cols, 128, row + kHidden);
+            }
+            k = base;
+            v = base + kHidden;
         }
-        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, n, 128, n, 1, scores[0], n, v,
-                    qkv.cols, 0, result[0] + head * 128, kHidden);
+        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, n, total, 128, 1.f / std::sqrt(110.f), q,
+                    qkv.cols, k, stride, 0, scores[0], total);
+        for (int i = 0; i < n; ++i) {
+            int visible = previous + (i / 4 + 1) * 4;
+            softmax(scores[i], visible);
+            std::fill(scores[i] + visible, scores[i] + total, 0.f);
+        }
+        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, n, 128, total, 1, scores[0], total, v,
+                    stride, 0, result[0] + head * 128, kHidden);
     }
     b.attentionOut.add(std::move(result), x);
 }
@@ -121,13 +139,11 @@ void convolve(Matrix& x, const AcousticBlock& b) {
     b.pointwise.add(std::move(y), x);
 }
 
-} // namespace
-
-Matrix encode(const Model& m, const Matrix& input) {
-    Matrix x = frontend(m, input);
+Matrix transform(const Model& m, Matrix x, AcousticState* state) {
+    size_t layer = 0;
     for (const auto& b : m.encoder) {
         feedForward(x, b.beforeFF, b.up, b.down);
-        attend(x, b, m.rotary);
+        attend(x, b, m.rotary, state ? &state->kv[layer++] : nullptr);
         convolve(x, b);
         feedForward(x, b.beforeFF2, b.up2, b.down2);
         for (int i = 0; i < x.rows; ++i) b.final.apply(x[i], x[i]);
@@ -136,6 +152,33 @@ Matrix encode(const Model& m, const Matrix& input) {
     x.rows /= 4;
     x.cols *= 4;
     return m.audio(std::move(x));
+}
+
+} // namespace
+
+Matrix encode(const Model& m, const Matrix& input) {
+    return transform(m, frontend(m, input), nullptr);
+}
+
+Matrix encodeNext(const Model& m, AcousticState& state, const Matrix& frames) {
+    if (frames.rows <= 0 || frames.rows % 16 || frames.cols != kBands ||
+        state.rows + frames.rows / 4 > 8192)
+        throw std::runtime_error("invalid encoder stream length");
+    // Two 3x3 stride-two convolutions see feature rows 4t-3 through 4t+3.
+    // Prepend four real frames for alignment, then discard the overlap row.
+    Matrix x(frames.rows / 4, kAcoustic);
+    if (!state.rows) {
+        x = frontend(m, frames);
+    } else {
+        Matrix strip(frames.rows + 4, kBands);
+        std::copy(state.left.begin(), state.left.end(), strip[0]);
+        std::copy(frames.data.begin(), frames.data.end(), strip[4]);
+        auto padded = frontend(m, strip);
+        std::copy_n(padded[1], x.data.size(), x[0]);
+    }
+    std::copy_n(frames[frames.rows - 4], state.left.size(), state.left.begin());
+    state.rows += x.rows;
+    return transform(m, std::move(x), &state);
 }
 
 } // namespace asr

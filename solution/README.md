@@ -12,6 +12,20 @@ solution/build.sh
 
 The compiled engine uses Accelerate, libc++ and libSystem. It runs offline without Python.
 
+## Streaming input
+
+Run `./solution/asr-engine --stream` with binary pipes. Use the following request and response format.
+
+| Direction | Four-byte unsigned little-endian length | Payload |
+| --- | --- | --- |
+| Input | Positive byte count, even and at most 640,000 | Headerless mono 16 kHz PCM, signed 16-bit little-endian |
+| Input | Zero | Finish the utterance and reset its state |
+| Output | Byte count, possibly zero | Cumulative UTF-8 text for this utterance |
+
+Read one response after each request. A nonzero input can return unchanged text or an empty string while the model gathers context. Replace the current preview with the reply. Append only the new suffix when writing to a text field. A zero-length input returns the final text for this utterance, including delayed tokens. Close stdin after the last such response. Closing the pipe by itself does not flush the tail.
+
+Use short packets, for example 640 bytes for 20 ms. Each step consumes 160 ms of new audio with 15 ms of lookahead for the feature windows. The stream accepts at most 48 seconds per utterance to bound decoder history. One process can handle any number of utterances. See [the pipe test](tests/check.py) for framing.
+
 ## Required model files
 
 The [setup script](../tools/bootstrap_assets.py) checks the five 64 MiB CPU shards against the pinned [manifest](../manifest.json). The engine maps `cpu/0_0_0_0_0.static` through `cpu/0_0_0_0_4.static` read-only. It checks the size and SHA-256 of each shard.

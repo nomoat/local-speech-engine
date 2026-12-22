@@ -1,4 +1,4 @@
-#include "engine.h"
+#include "streaming.h"
 #include "cmvn.h"
 
 #include <Accelerate/Accelerate.h>
@@ -67,11 +67,14 @@ struct FilterBank {
 } // namespace
 
 Matrix features(Samples samples) {
-    static const FilterBank bank;
     // One decoder input per 16 frames. Allow the recognizer to finish a
     // word even when the waveform stops immediately after the last vowel.
     int complete = samples.size() < kWindow ? 0 : (int(samples.size()) - kWindow) / kHop + 1;
-    int frames = (complete + 96) / 16 * 16;
+    return featureFrames(samples, (complete + 96) / 16 * 16);
+}
+
+Matrix featureFrames(Samples samples, int frames) {
+    static const FilterBank bank;
     Matrix f(frames, kBands);
     for (int i = 0; i < frames; ++i) {
         auto offset = std::min(samples.size(), size_t(i * kHop));

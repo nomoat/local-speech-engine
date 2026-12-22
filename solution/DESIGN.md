@@ -39,6 +39,14 @@ The output vocabulary projection uses a dynamic input range. Its rows also serve
 
 The implementation uses floating-point attention, a tanh approximation to GELU and an energy-based segmenter. These choices can lead to different token decisions near a tie. The streaming path keeps every utterance even when the comparison CLI returns only the last one after a long pause.
 
+## Incremental inference
+
+In pipe mode the frontend waits for the first 2,800 samples, then advances by 2,560 samples. It retains the 240 samples needed by overlapping FFT windows. The two strided convolutions see three earlier feature frames. The frontend prepends four cached frames to align the strides, then discards the extra row.
+
+Each of the 24 encoder blocks stores its rotated keys and values. It evaluates four new acoustic rows at a time. The four rows share each packed 4-bit weight tile through NEON dot products, avoiding an expansion of the full encoder at every step. Each attention head reads the accumulated history and the current group. The decoder keeps its position, keys and values across steps. It advances the blank embedding between groups. Partial UTF-8 pieces stay in the decoder until the bytes form a character.
+
+The stream does not wait for a whole utterance to estimate a gain or trim its edges. At an utterance boundary it processes the remaining samples and six padded groups to emit trailing tokens. It then clears both histories and continues using the loaded model. Different silence, gain and rounding near a token tie can cause file and streaming modes to differ.
+
 ## Verification
 
 `python3 solution/tests/check.py` checks the sums of all 524,912 rows in 245 matrices against the model's stored row sums. It also compares the packed decoder with direct scalar products. Its CLI tests include a relocated binary, the same path with different audio, both input length limits, volume changes, silence, multiple utterances, invalid inputs, model selection and cache corruption.

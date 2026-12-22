@@ -13,7 +13,7 @@
 namespace {
 
 struct Check {
-    int layers = 0, rows = 0;
+    int layers = 0, rows = 0, groups = 0;
     double largest = 0;
     std::vector<float> scratch;
     std::mt19937 random{8477};
@@ -32,6 +32,28 @@ struct Check {
         layer.expand(scratch.data());
         for (int i = 0; i < layer.out; ++i)
             sum(scratch.data() + size_t(i) * layer.in, layer.in, layer.sums[i]);
+        if (layer.bits != 4) return;
+        // Compare each row of the four-frame streaming kernel against the
+        // unpacked model. Include clamping and the final half-tile at 880.
+        ++groups;
+        asr::Matrix x(4, layer.in), y(4, layer.out);
+        std::uniform_real_distribution<float> sample(-160.f, 160.f);
+        for (float& value : x.data) value = sample(random) * layer.inputScale;
+        for (float& value : y.data) value = .25f;
+        layer.add(x, y);
+        for (float& value : x.data) {
+            float q = std::nearbyint(value * (1.f / layer.inputScale));
+            value = std::clamp(q, -127.f, 127.f) * layer.inputScale;
+        }
+        for (int i = 0; i < layer.out; ++i) {
+            const float* weight = scratch.data() + size_t(i) * layer.in;
+            for (int r = 0; r < 4; ++r) {
+                double expected = std::inner_product(x[r], x[r] + layer.in, weight, .25);
+                expected += layer.bias[i];
+                if (!(std::abs(expected - y[r][i]) < .0002 * (1 + std::abs(expected))))
+                    throw std::runtime_error("streaming projection mismatch");
+            }
+        }
     }
 
     void operator()(const asr::PackedLinear& layer) {
@@ -84,6 +106,8 @@ int main(int argc, char** argv) {
             for (auto layer : {&b.qkv, &b.attentionOut, &b.up, &b.down}) check(*layer);
         }
         check(m.tokens);
+        if (check.groups != 24 * 8) throw std::runtime_error("incomplete encoder coverage");
+        std::cout << "Validated " << check.groups << " packed streaming projections. ";
         std::cout << "Checked " << check.layers << " projections and " << check.rows
                   << " rows. Largest absolute row-sum error " << check.largest << "\n";
         return 0;

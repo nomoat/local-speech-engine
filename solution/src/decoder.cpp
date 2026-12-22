@@ -1,4 +1,4 @@
-#include "engine.h"
+#include "streaming.h"
 
 #include <Accelerate/Accelerate.h>
 #include <mach-o/getsect.h>
@@ -38,10 +38,11 @@ class Decoder {
     const Model& model;
     int position = 0;
     int capacity;
-    std::vector<float> cache, logits, score;
+    std::unique_ptr<float[]> cache;
+    std::vector<float> logits, score;
 
     void attention(int layer, const float* qkv, float* output) {
-        float* keys = cache.data() + 2 * layer * capacity * kHidden;
+        float* keys = cache.get() + 2 * layer * capacity * kHidden;
         float* values = keys + capacity * kHidden;
         std::copy_n(qkv + kHidden, kHidden, keys + position * kHidden);
         std::copy_n(qkv + 2 * kHidden, kHidden, values + position * kHidden);
@@ -58,7 +59,9 @@ class Decoder {
 public:
     Decoder(const Model& m, int frames)
         : model(m), capacity(std::min(kPositions, frames * (1 + kMaxPieces))),
-          cache(m.decoder.size() * 2 * capacity * kHidden), logits(kVocab), score(capacity) {}
+          cache(new float[m.decoder.size() * 2 * capacity * kHidden]), logits(kVocab), score(capacity) {}
+
+    void reset() { position = 0; }
 
     int step(const float* embedding, bool predict = true) {
         if (position >= capacity) throw std::runtime_error("decoder context exhausted");
@@ -87,14 +90,11 @@ public:
     }
 };
 
-} // namespace
-
-std::string decode(const Model& model, const Matrix& audio) {
+void consume(const Model& model, Decoder& decoder, const Matrix& audio, std::string& result,
+             bool more) {
     static const auto pieces = readVocabulary();
-    Decoder decoder(model, audio.rows);
     alignas(64) float blank[kHidden], embedding[kHidden];
     model.tokens.embedding(kBlank, blank);
-    std::string result;
     for (int t = 0; t < audio.rows; ++t) {
         int token = decoder.step(audio[t]);
         for (int n = 0; n < kMaxPieces; ++n) {
@@ -102,7 +102,7 @@ std::string decode(const Model& model, const Matrix& audio) {
             if (token == kBlank) {
                 // Blank is a real decoder input. It advances the position and
                 // KV history, but emits no text and requests the next chunk.
-                if (t + 1 < audio.rows) decoder.step(blank, false);
+                if (more || t + 1 < audio.rows) decoder.step(blank, false);
                 break;
             }
             // Special slots 7..29 contain actual numerals. Other low IDs
@@ -112,6 +112,67 @@ std::string decode(const Model& model, const Matrix& audio) {
             token = decoder.step(embedding);
         }
     }
+}
+
+} // namespace
+
+std::string decode(const Model& model, const Matrix& audio) {
+    Decoder decoder(model, audio.rows);
+    std::string result;
+    consume(model, decoder, audio, result, false);
+    return result;
+}
+
+struct Stream::Impl {
+    const Model& model;
+    Decoder decoder;
+    AcousticState acoustic;
+    std::vector<int16_t> pending;
+    std::string text;
+
+    explicit Impl(const Model& m) : model(m), decoder(m, kPositions) {}
+
+    void accept(Samples input, int frames, bool more) {
+        auto embedding = encodeNext(model, acoustic, featureFrames(input, frames));
+        consume(model, decoder, embedding, text, more);
+    }
+};
+
+Stream::Stream(const Model& m) : impl(std::make_unique<Impl>(m)) {}
+Stream::~Stream() = default;
+
+const std::string& Stream::push(Samples input) {
+    auto& s = *impl;
+    constexpr size_t hop = 16 * 160;
+    constexpr size_t required = hop + (400 - 160); // Last 25 ms FFT window.
+    auto& pending = s.pending;
+    if (size_t(s.acoustic.rows / 4) * hop + pending.size() + input.size() > 48 * kRate)
+        throw std::runtime_error("stream needs an utterance boundary");
+    pending.insert(pending.end(), input.begin(), input.end());
+    size_t offset = 0;
+    while (pending.size() - offset >= required) {
+        s.accept(Samples(pending).subspan(offset, required), 16, true);
+        offset += hop;
+    }
+    if (offset) pending.erase(pending.begin(), pending.begin() + offset);
+    return s.text;
+}
+
+std::string Stream::finish() {
+    auto& s = *impl;
+    // Six zero-padded groups release delayed tokens. There are always fewer
+    // than sixteen complete feature frames left. Never replay prior speech.
+    if (!s.pending.empty() || s.acoustic.rows) {
+        for (int i = 0; i < 6; ++i) {
+            size_t offset = std::min(s.pending.size(), size_t(i * 16 * 160));
+            s.accept(Samples(s.pending).subspan(offset), 16, i != 5);
+        }
+    }
+    s.pending.clear();
+    s.acoustic.reset();
+    s.decoder.reset();
+    std::string result;
+    result.swap(s.text);
     return result;
 }
 

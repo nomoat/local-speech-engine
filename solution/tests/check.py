@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 import unicodedata
@@ -27,9 +28,54 @@ def check_math(work):
         "xcrun", "clang++", "-arch", "arm64", "-std=c++20", "-O3",
         "-mmacosx-version-min=13.3", "-DACCELERATE_NEW_LAPACK", "-Isrc",
         "-Wall", "-Wextra", "-ffp-contract=fast", "tests/weights.cpp",
-        "src/model.cpp", "src/packed.cpp", "-framework", "Accelerate", "-o", exe,
+        "src/model.cpp", "src/packed.cpp", "src/math.cpp", "-framework", "Accelerate", "-o", exe,
     ], check=True, cwd=SOLUTION)
     subprocess.run([exe, MODEL], check=True, cwd=work)
+
+
+def check_stream(work, program, env, clips):
+    """Exercise pipe framing, chunk invariance, utterance resets and partial results."""
+    def send(block):
+        return struct.pack("<I", len(block)) + block
+
+    def run(payload, valid=True):
+        p = subprocess.run([program, "--stream"], cwd=work, env=env, input=payload,
+                           capture_output=True, timeout=60)
+        if not valid:
+            assert p.returncode > 0 and p.stderr, "expected a clean protocol error"
+            return
+        assert p.returncode == 0 and not p.stderr, p.stderr
+        data = p.stdout
+        parts = []
+        offset = 0
+        while offset < len(data):
+            size, = struct.unpack_from("<I", data, offset)
+            offset += 4
+            assert size <= len(data) - offset
+            parts.append(data[offset:offset + size].decode("utf-8"))
+            offset += size
+        return parts
+
+    packets, utterances = [], []
+    for step in (640, 2378, 5120):
+        for pcm, expected in clips:
+            start = len(packets)
+            packets.extend(send(pcm[i:i + step]) for i in range(0, len(pcm), step))
+            packets.append(send(b""))
+            utterances.append((start, len(packets), expected))
+    packets.extend([send(bytes(32_000)), send(b""), send(b"")])
+    replies = run(b"".join(packets))
+    assert len(replies) == len(packets)
+    for start, end, expected in utterances:
+        updates = replies[start:end]
+        assert normalize(updates[-1]) == expected
+        assert any(updates[:len(updates) // 2]), "no text before midpoint"
+        assert len(set(updates[:-1])) >= 3, "batch-only result"
+        assert all(b.startswith(a) for a, b in zip(updates, updates[1:])), "revised prefix"
+    assert replies[-3:] == ["", "", ""], "stale text after reset"
+    for broken in (b"x", send(b"x"), send(bytes(320))[:-1], struct.pack("<I", 640_002)):
+        run(broken, valid=False)
+    print("Passed streaming checks with three packet sizes, silence, resets and malformed input.")
 
 
 def check_cli(work, engine):
@@ -101,6 +147,7 @@ def check_cli(work, engine):
         path.write_bytes(pcm)
         run([path])
     print(f"Passed {count} CLI checks.")
+    check_stream(work, standalone, by_model, clips)
 
 
 if __name__ == "__main__":
