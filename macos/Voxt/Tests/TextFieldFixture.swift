@@ -11,8 +11,8 @@ window.ignoresMouseEvents = true
 window.title = "VoxtLocal-test"
 let input = NSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 140))
 input.isEditable = true
-input.string = "before|after"
-input.setSelectedRange(NSRange(location: 6, length: 1))
+input.string = "beforeafter"
+input.setSelectedRange(NSRange(location: 6, length: 0))
 window.contentView = input
 window.makeFirstResponder(input)
 window.orderBack(nil)

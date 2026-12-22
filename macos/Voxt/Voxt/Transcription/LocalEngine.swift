@@ -6,6 +6,11 @@ enum DictationError: Error {
 
 protocol SegmentRecognizing {
     func recognize(_ pcm: URL) throws -> String
+    func openStream() throws -> LiveRecognizing?
+}
+
+extension SegmentRecognizing {
+    func openStream() throws -> LiveRecognizing? { nil }
 }
 
 /// The only recognizer. A separate process isolates failures from the recorder.
@@ -17,6 +22,10 @@ struct LocalEngine: SegmentRecognizing {
     }
 
     init(executable: URL) { self.executable = executable }
+
+    func openStream() throws -> LiveRecognizing? {
+        try LocalSpeechStream(executable: executable)
+    }
 
     func recognize(_ pcm: URL) throws -> String {
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {

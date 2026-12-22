@@ -9,4 +9,6 @@ tools/bootstrap_assets.sh
 macos/Voxt/build.sh
 ~~~
 
+The app displays the live transcript in an overlay and stops live insertion when focus or the caret moves. Open History to recover the complete text.
+
 The interface includes [Voxt](https://github.com/hehehai/VoxtMini) components under the [MIT license](LICENSE).

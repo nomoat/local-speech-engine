@@ -16,7 +16,7 @@ done
 echo 'PASS  signatures, IPv4/IPv6 network denials in both processes, 3 PCM reference files'
 xcrun clang -arch arm64 -mmacosx-version-min=26.0 -c "$v/Voxt/Support/NetworkPolicy.c" -o "$out/offline.o"
 xcrun swiftc -swift-version 5 -parse-as-library -O "$v"/Voxt/Transcription/*.swift \
-    "$v/Voxt/Support/TranscriptionHistoryStore.swift" "$v/Tests/DictationTests.swift" \
+    "$v/Voxt/Support/AudioInputDeviceManager.swift" "$v/Voxt/Support/TranscriptionHistoryStore.swift" "$v/Tests/DictationTests.swift" \
     "$out/offline.o" -o "$out/dictation-test"
 "$out/dictation-test" "$PWD/assets/samples" "$helper"
 "$v/Tests/interface.sh"

@@ -5,6 +5,7 @@ import Foundation
 final class PCMWriter {
     static let maximumSamples = 20 * 16_000
     private let draft: DictationDraft
+    private let samplesReady: (Data) -> Void
     private let sealed: (URL) -> Void
     private var file: FileHandle?
     private var index = 0
@@ -16,8 +17,10 @@ final class PCMWriter {
     private var frames = 0
     private(set) var total = 0
 
-    init(draft: DictationDraft, sealed: @escaping (URL) -> Void) {
+    init(draft: DictationDraft, samplesReady: @escaping (Data) -> Void = { _ in },
+         sealed: @escaping (URL) -> Void) {
         self.draft = draft
+        self.samplesReady = samplesReady
         self.sealed = sealed
     }
 
@@ -62,7 +65,9 @@ final class PCMWriter {
             file = try FileHandle(forWritingTo: url)
         }
         let base = data.startIndex
-        try file?.write(contentsOf: data[(base + samples.lowerBound * 2)..<(base + samples.upperBound * 2)])
+        let block = data[(base + samples.lowerBound * 2)..<(base + samples.upperBound * 2)]
+        try file?.write(contentsOf: block)
+        samplesReady(block)
         sinceSync += samples.count
         if sinceSync >= 16_000 {
             try file?.synchronize()

@@ -1,6 +1,4 @@
 import AVFoundation
-import CoreAudio
-import AudioToolbox
 import Foundation
 
 /// Preserve filter state and fractional positions across buffers of the same format.
@@ -71,8 +69,8 @@ final class PCMConverter {
     }
 }
 
-/// A slow recognition job never stalls the mic or the disk writer. Only sealed
-/// file URLs wait on the recognition queue. Stop drains the disk queue first.
+/// Write and recognize the same incoming samples on separate serial queues.
+/// The mic never waits on inference. Stop drains the disk queue first.
 final class RecordingStream: @unchecked Sendable {
     private let lock = NSLock()
     private let io = DispatchQueue(label: "VoxtLocal.pcm", qos: .userInitiated)
@@ -94,13 +92,13 @@ final class RecordingStream: @unchecked Sendable {
         self.level = level
         self.failure = failure
         let queue = inference
-        writer = PCMWriter(draft: draft) { file in
-            queue.async {
-                if let text = try? draft.process(file, with: engine), !text.isEmpty {
-                    DispatchQueue.main.async { preview(text) }
-                }
-            }
-        }
+        let session = StreamingTranscript(draft: draft, engine: engine, preview: preview)
+        queue.async { session.prepare() }
+        writer = PCMWriter(draft: draft, samplesReady: { pcm in
+            queue.async { session.append(pcm) }
+        }, sealed: { file in
+            queue.async { session.seal(file) }
+        })
     }
 
     /// Fence off late callbacks from a previous input before a reconnect.
@@ -176,78 +174,9 @@ final class RecordingStream: @unchecked Sendable {
 /// The hardware queue may block for seconds during Bluetooth profile changes.
 /// Never block the main run loop, the Fn event tap or the recording panel on it.
 protocol MicrophoneInput: AnyObject {
-    func start(device: AudioDeviceID, receive: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
+    func start(device: String, receive: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
                ready: @escaping (Bool) -> Void)
     func stop()
-}
-
-private final class EngineInput: MicrophoneInput, @unchecked Sendable {
-    private static let hardware = DispatchQueue(label: "VoxtLocal.input", qos: .userInitiated)
-    private let lock = NSLock()
-    private var cancelled = false
-    private var active: AVAudioEngine? // hardware queue only
-    private var stopped: Bool { lock.withLock { cancelled } }
-
-    func start(device: AudioDeviceID, receive: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
-               ready: @escaping (Bool) -> Void) {
-        Self.hardware.async { [self] in
-            guard !stopped else { return }
-            do {
-                let engine = AVAudioEngine()
-                let input = engine.inputNode
-                if device != 0 { try applyPreferredInputDevice(device, to: input) }
-                let format = input.outputFormat(forBus: 0)
-                guard format.sampleRate > 0, format.channelCount > 0 else { throw DictationError.inputDevice }
-                guard !stopped else { return }
-                if #available(macOS 27, *) {
-                    try input.installAudioTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
-                        receive(AVAudioPCMBuffer(copying: buffer))
-                    }
-                } else {
-                    input.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in receive(buffer) }
-                }
-                active = engine
-                engine.prepare()
-                guard !stopped else { return }
-                try engine.start()
-                DispatchQueue.main.async { ready(true) }
-            } catch {
-                DispatchQueue.main.async { ready(false) }
-            }
-        }
-    }
-
-    func stop() {
-        lock.withLock { cancelled = true }
-        Self.hardware.async { [self] in
-            guard let engine = active else { return }
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
-            active = nil
-        }
-    }
-
-    private func applyPreferredInputDevice(_ preferred: AudioDeviceID, to inputNode: AVAudioInputNode) throws {
-        if #available(macOS 27, *) {
-            try inputNode.withAudioUnit { unit in try setDevice(preferred, unit: unit) }
-        } else {
-            try setDevice(preferred, unit: inputNode.audioUnit)
-        }
-    }
-
-    private func setDevice(_ preferred: AudioDeviceID, unit: AudioUnit?) throws {
-        guard let audioUnit = unit else { throw DictationError.inputDevice }
-        var deviceID = preferred
-        let status = AudioUnitSetProperty(
-            audioUnit,
-            kAudioOutputUnitProperty_CurrentDevice,
-            kAudioUnitScope_Global,
-            0,
-            &deviceID,
-            UInt32(MemoryLayout<AudioDeviceID>.size)
-        )
-        if status != noErr { throw DictationError.inputDevice }
-    }
 }
 
 /// A configuration notification alone says nothing about a break in the
@@ -260,7 +189,7 @@ final class LocalTranscriber {
     private var stream: RecordingStream?
     private var input: MicrophoneInput?
     private var watchdog: Timer?
-    private var device: AudioDeviceID = 0
+    private var device = ""
     private var retries = 0
     private var connectedAt: TimeInterval?
     private var deadline: TimeInterval = 0
@@ -270,13 +199,13 @@ final class LocalTranscriber {
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     init(draft: DictationDraft, recognizer: SegmentRecognizing = LocalEngine(),
-         makeInput: @escaping () -> MicrophoneInput = { EngineInput() }) {
+         makeInput: @escaping () -> MicrophoneInput = { QueueMicrophone() }) {
         self.draft = draft
         self.recognizer = recognizer
         self.makeInput = makeInput
     }
 
-    func startRecording(device: AudioDeviceID, level: @escaping (Float, Int) -> Void,
+    func startRecording(device: String, level: @escaping (Float, Int) -> Void,
                         preview: @escaping (String) -> Void, connecting: @escaping () -> Void,
                         interrupted: @escaping (Bool) -> Void) {
         guard stream == nil else { return }
@@ -287,7 +216,7 @@ final class LocalTranscriber {
             guard let self, self.stream != nil, self.input != nil else { return }
             self.receivedAudio = true
             if self.connectedAt == nil { self.connectedAt = self.now }
-            self.deadline = self.now + 2
+            self.deadline = self.now + 1
             if let start = self.connectedAt, self.now - start > 4 { self.retries = 0 }
             level(value, seconds)
         }, preview: preview, failure: { [weak self] in self?.fail() })
@@ -305,11 +234,11 @@ final class LocalTranscriber {
         let source = makeInput()
         input = source
         connectedAt = nil
-        deadline = now + 12
+        deadline = now + 5
         source.start(device: device, receive: stream.receiver()) { [weak self, weak source] started in
             guard let self, let source, self.input === source else { return }
             guard started else { self.retry(); return }
-            if self.connectedAt == nil { self.deadline = self.now + 3 }
+            if self.connectedAt == nil { self.deadline = self.now + 1.25 }
         }
     }
 
@@ -323,7 +252,7 @@ final class LocalTranscriber {
         input?.stop()
         input = nil
         guard retries < 3 else { fail(); return }
-        deadline = now + [0.15, 0.4, 0.8][retries]
+        deadline = now + [0.10, 0.25, 0.5][retries]
         retries += 1
         connecting?()
     }

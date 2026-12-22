@@ -30,6 +30,14 @@ enum LocalStorage {
 }
 
 struct Transcript {
+    static func join(_ left: String, _ right: String) -> String {
+        if let last = left.last, let first = right.first, last.isASCII, first.isASCII,
+           last.isLetter || last.isNumber, first.isLetter || first.isNumber {
+            return left + " " + right
+        }
+        return left + right
+    }
+
     let id: UUID
     let createdAt: Date
     let text: String
@@ -38,7 +46,7 @@ struct Transcript {
 }
 
 /// One directory per session, including the unsealed tail of a live recording.
-/// Only the writer touches the current PCM file. The recognizer sees sealed files.
+/// Online inference receives PCM directly. Only recovery reads audio files.
 struct DictationDraft {
     let id: UUID
     let directory: URL
@@ -90,6 +98,10 @@ struct DictationDraft {
         }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
+    func save(_ text: String, for pcm: URL) throws {
+        try LocalStorage.save(Data(text.utf8), to: pcm.deletingPathExtension().appendingPathExtension("txt"))
+    }
+
     @discardableResult
     func process(_ pcm: URL, with engine: SegmentRecognizing) throws -> String {
         let txt = pcm.deletingPathExtension().appendingPathExtension("txt")
@@ -113,7 +125,7 @@ struct DictationDraft {
             }
             result = try engine.recognize(input)
         }
-        try LocalStorage.save(Data(result.utf8), to: txt)
+        try save(result, for: pcm)
         return result
     }
 
@@ -139,10 +151,7 @@ struct DictationDraft {
                     next = try String(contentsOf: pcm.deletingPathExtension().appendingPathExtension("txt"),
                                       encoding: .utf8)
                 }
-                guard !next.isEmpty else { continue }
-                if let last = text.last, let first = next.first, last.isASCII, first.isASCII,
-                   last.isLetter || last.isNumber, first.isLetter || first.isNumber { text += " " }
-                text += next
+                text = Transcript.join(text, next)
             } catch {
                 missing += 1
             }

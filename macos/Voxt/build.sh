@@ -26,18 +26,19 @@ fi
 ./tools/bootstrap_assets.sh --offline
 stage=$(mktemp -d "$OUT/stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-# Xcode may register the unsigned product as another application. Build it
-# under the temporary stage, separate from the complete signed bundle.
+# Keep a stable products path for incremental builds. Remove only our
+# unsigned intermediate after copying it into the private signing stage.
 xcodebuild -quiet -project "$PROJECT/Voxt.xcodeproj" -scheme Voxt -configuration Release \
     -destination 'platform=macOS,arch=arm64' -derivedDataPath "$OUT/DerivedData" \
-    -disableAutomaticPackageResolution CONFIGURATION_BUILD_DIR="$stage/Products" \
+    -disableAutomaticPackageResolution \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 
-product="$stage/Products/Voxt Local.app"
+product="$OUT/DerivedData/Build/Products/Release/Voxt Local.app"
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 if [[ -x "$lsregister" ]]; then "$lsregister" -u "$product" >/dev/null 2>&1 || true; fi
 bundle="$stage/Voxt Local.app"
 ditto "$product" "$bundle"
+mv "$product" "$stage/unsigned.app"
 resources="$bundle/Contents/Resources"
 helper="$bundle/Contents/Helpers/asr-engine"
 mkdir -p "$resources/cpu" "$bundle/Contents/Helpers"

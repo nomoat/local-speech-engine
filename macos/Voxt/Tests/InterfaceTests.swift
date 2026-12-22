@@ -117,10 +117,18 @@ struct InterfaceTests {
                 var pid: pid_t = 0
                 precondition(AXUIElementGetPid(element, &pid) == .success && child.isRunning &&
                              pid == child.processIdentifier)
-                precondition(TextDelivery.replaceSelection(element, text: "Local dictation") == .success)
+                guard var insertion = TextDelivery.InlineInsertion(field: element) else {
+                    fatalError("no test caret")
+                }
+                var stale = insertion
+                precondition(insertion.append("Local", to: element) == .inserted)
+                precondition(stale.append("Error", to: element) == .unsafe)
+                precondition(insertion.append("Local", to: element) == .inserted)
+                precondition(insertion.append("Edit", to: element) == .unsafe)
+                precondition(insertion.append("Local dictation", to: element) == .inserted)
                 child.waitUntilExit()
                 precondition(child.terminationStatus == 0)
-                print("PASS  inserted Chinese text into an isolated NSTextView without the clipboard")
+                print("PASS  streamed into an isolated NSTextView, rejected stale carets and duplicates without the clipboard")
                 return
             }
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))

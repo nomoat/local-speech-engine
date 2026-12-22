@@ -10,9 +10,10 @@ struct GeneralSettingsView: View {
     @EnvironmentObject private var manager: HotkeyManager
     @State private var secureInput = IsSecureEventInputEnabled()
     private let statusRefresh = Timer.publish(every: 2, tolerance: 0.5, on: .main, in: .common).autoconnect()
-    @AppStorage(AppPreferenceKey.selectedInputDeviceID) private var selectedInputDeviceIDRaw = 0
+    @AppStorage(AppPreferenceKey.selectedInputDeviceUID) private var selectedInputDeviceUID = ""
     @AppStorage(AppPreferenceKey.interactionSoundsEnabled) private var interactionSoundsEnabled = false
     @AppStorage(AppPreferenceKey.overlayPosition) private var overlayPositionRaw = OverlayPosition.bottom.rawValue
+    @AppStorage(AppPreferenceKey.inlineDictation) private var inlineDictation = true
     @AppStorage(AppPreferenceKey.autoCopyWhenNoFocusedInput) private var autoCopyWhenNoFocusedInput = true
     @AppStorage(AppPreferenceKey.launchAtLogin) private var launchAtLogin = false
     @AppStorage(AppPreferenceKey.showInDock) private var showInDock = false
@@ -102,10 +103,13 @@ struct GeneralSettingsView: View {
                         Text("Microphone")
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Picker("Microphone", selection: $selectedInputDeviceIDRaw) {
-                            Text("System Default").tag(0)
+                        Picker("Microphone", selection: $selectedInputDeviceUID) {
+                            Text("System Default").tag("")
+                            if !selectedInputDeviceUID.isEmpty && !inputDevices.contains(where: { $0.uid == selectedInputDeviceUID }) {
+                                Text("Selected microphone disconnected").tag(selectedInputDeviceUID)
+                            }
                             ForEach(inputDevices) { device in
-                                Text(device.name).tag(Int(device.id))
+                                Text(device.name).tag(device.uid)
                             }
                         }
                         .labelsHidden()
@@ -140,7 +144,7 @@ struct GeneralSettingsView: View {
                         .frame(width: 180, alignment: .trailing)
                     }
 
-                    Text("Show the elapsed time and the latest sentence.")
+                    Text("Show the elapsed time and live transcript.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -153,8 +157,12 @@ struct GeneralSettingsView: View {
                     Text("Output")
                         .font(.headline)
 
+                    Toggle("Insert Text as I Speak", isOn: $inlineDictation)
+                    Text("Voxt types as you speak in supported fields. In other fields, it shows a preview and inserts the text when you finish.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Toggle("Copy locally if text insertion fails", isOn: $autoCopyWhenNoFocusedInput)
-                    Text("If you switch apps or recording stops unexpectedly, find the transcript in History.")
+                    Text("Switching apps or interrupting a recording stops insertion. The full transcript stays in History.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -215,9 +223,6 @@ struct GeneralSettingsView: View {
 
     private func refreshInputDevices() {
         inputDevices = AudioInputDeviceManager.availableInputDevices()
-        if !inputDevices.contains(where: { Int($0.id) == selectedInputDeviceIDRaw }) {
-            selectedInputDeviceIDRaw = 0
-        }
     }
 
     private func refreshPermissions() {

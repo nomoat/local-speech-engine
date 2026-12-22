@@ -3,6 +3,7 @@ import CoreAudio
 
 struct AudioInputDevice: Identifiable, Hashable {
     let id: AudioDeviceID
+    let uid: String
     let name: String
 }
 
@@ -39,7 +40,8 @@ enum AudioInputDeviceManager {
         return deviceIDs.compactMap { id in
             guard hasInputStream(deviceID: id) else { return nil }
             guard let name = deviceName(deviceID: id), !name.isEmpty else { return nil }
-            return AudioInputDevice(id: id, name: name)
+            guard let uid = deviceUID(deviceID: id) else { return nil }
+            return AudioInputDevice(id: id, uid: uid, name: name)
         }
         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
@@ -63,6 +65,33 @@ enum AudioInputDeviceManager {
         )
         guard status == noErr, deviceID != 0 else { return nil }
         return deviceID
+    }
+
+    static func nominalRate(uid: String) -> Double? {
+        let id = uid.isEmpty ? defaultInputDeviceID() : availableInputDevices().first { $0.uid == uid }?.id
+        guard let id else { return nil }
+        var property = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate,
+                                                   mScope: kAudioObjectPropertyScopeGlobal,
+                                                   mElement: kAudioObjectPropertyElementMain)
+        var rate = 0.0
+        var bytes = UInt32(MemoryLayout<Double>.size)
+        guard AudioObjectGetPropertyData(id, &property, 0, nil, &bytes, &rate) == noErr,
+              rate.isFinite, (8_000...384_000).contains(rate) else { return nil }
+        return rate
+    }
+
+    // Numeric HAL IDs can change after a reboot or a reconnect. Save the
+    // stable UID so an old preference cannot select a different microphone.
+    static func deviceUID(deviceID: AudioDeviceID) -> String? {
+        var property = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID,
+                                                   mScope: kAudioObjectPropertyScopeGlobal,
+                                                   mElement: kAudioObjectPropertyElementMain)
+        var value: Unmanaged<CFString>?
+        var bytes = UInt32(MemoryLayout<CFString>.size)
+        guard AudioObjectGetPropertyData(deviceID, &property, 0, nil, &bytes, &value) == noErr else {
+            return nil
+        }
+        return value?.takeRetainedValue() as String?
     }
 
     private static func hasInputStream(deviceID: AudioDeviceID) -> Bool {

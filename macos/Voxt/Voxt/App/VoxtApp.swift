@@ -4,6 +4,7 @@ import ApplicationServices
 import CoreAudio
 import AVFoundation
 import Darwin
+import OSLog
 
 enum OverlayPosition: String, CaseIterable, Identifiable {
     case bottom
@@ -23,9 +24,10 @@ enum AppPreferenceKey {
     static let hotkeyKeyCode = "hotkeyKeyCode"
     static let hotkeyModifiers = "hotkeyModifiers"
     static let hotkeyTriggerMode = "hotkeyTriggerMode"
-    static let selectedInputDeviceID = "selectedInputDeviceID"
+    static let selectedInputDeviceUID = "selectedInputDeviceUID"
     static let interactionSoundsEnabled = "interactionSoundsEnabled"
     static let overlayPosition = "overlayPosition"
+    static let inlineDictation = "inlineDictation"
     static let autoCopyWhenNoFocusedInput = "autoCopyWhenNoFocusedInput"
     static let launchAtLogin = "launchAtLogin"
     static let showInDock = "showInDock"
@@ -55,6 +57,11 @@ struct VoxtApp: App {
 class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum Phase { case idle, authorizing, recording, finishing }
     private var phase = Phase.idle
+    private let timing = Logger(subsystem: "com.nomoat.VoxtLocal", category: "latency")
+    private var beganAt: TimeInterval = 0
+    private func milliseconds(since time: TimeInterval) -> Int {
+        Int((ProcessInfo.processInfo.systemUptime - time) * 1000)
+    }
     private var transcriber: LocalTranscriber?
     private var destination: TextDelivery?
     private var requestID: UUID?
@@ -73,7 +80,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         HotkeyPreference.registerDefaults()
-        UserDefaults.standard.register(defaults: [AppPreferenceKey.autoCopyWhenNoFocusedInput: true])
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: AppPreferenceKey.selectedInputDeviceUID) == nil {
+            let oldID = defaults.integer(forKey: "selectedInputDeviceID")
+            let previous = oldID > 0 ? AudioInputDeviceManager.availableInputDevices()
+                .first(where: { $0.id == AudioDeviceID(clamping: oldID) })?.uid : nil
+            defaults.set(previous ?? "", forKey: AppPreferenceKey.selectedInputDeviceUID)
+        }
+        UserDefaults.standard.register(defaults: [AppPreferenceKey.autoCopyWhenNoFocusedInput: true,
+                                                 AppPreferenceKey.inlineDictation: true])
         AppBehaviorController.applyDockVisibility(showInDock: UserDefaults.standard.bool(forKey: AppPreferenceKey.showInDock))
         do {
             try LocalStorage.prepare(LocalStorage.home)
@@ -203,6 +218,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func requestRecording() {
+        beganAt = ProcessInfo.processInfo.systemUptime
         destination = TextDelivery()
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized:
@@ -240,19 +256,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let recorder = LocalTranscriber(draft: draft)
             transcriber = recorder
             phase = .recording
-            let preferred = UserDefaults.standard.integer(forKey: AppPreferenceKey.selectedInputDeviceID)
+            let preferred = UserDefaults.standard.string(forKey: AppPreferenceKey.selectedInputDeviceUID) ?? ""
             hideTask?.cancel()
             overlayState.reset()
-            showOverlay()
-            statusItem?.button?.contentTintColor = .systemRed
             var receivedFrame = false
-            recorder.startRecording(device: AudioDeviceID(clamping: preferred), level: { [weak self] level, seconds in
+            var showedText = false
+            recorder.startRecording(device: preferred, level: { [weak self] level, seconds in
                 guard let self, self.phase == .recording, self.transcriber?.draft.id == draft.id else { return }
                 if !self.overlayState.isRecording {
                     self.overlayState.isRecording = true
                     self.overlayState.message = ""
                     self.statusItem?.button?.toolTip = "Dictating"
-                    if !receivedFrame && self.sounds { self.interactionSoundPlayer.playStart() }
+                    if !receivedFrame {
+                        let ms = self.milliseconds(since: self.beganAt)
+                        self.timing.notice("first_pcm_ms=\(ms, privacy: .public)")
+                        if self.sounds { self.interactionSoundPlayer.playStart() }
+                    }
                     receivedFrame = true
                 }
                 self.overlayState.audioLevel = level
@@ -260,6 +279,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }, preview: { [weak self] text in
                 guard let self, self.transcriber?.draft.id == draft.id else { return }
                 self.overlayState.transcribedText = String(text.suffix(48))
+                if self.phase == .recording {
+                    if !showedText {
+                        let ms = self.milliseconds(since: self.beganAt)
+                        self.timing.notice("first_text_ms=\(ms, privacy: .public)")
+                        showedText = true
+                    }
+                    self.destination?.update(text)
+                }
             }, connecting: { [weak self] in
                 guard let self, self.phase == .recording, self.transcriber?.draft.id == draft.id else { return }
                 self.overlayState.isRecording = false
@@ -269,6 +296,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self, self.transcriber?.draft.id == draft.id else { return }
                 self.stop(interrupted: true, startFailed: startFailed)
             })
+            // Audio capture and model loading are already in flight before
+            // drawing the panel or messaging a potentially slow editor.
+            showOverlay()
+            statusItem?.button?.contentTintColor = .systemRed
+            destination?.prepare(inline: UserDefaults.standard.bool(forKey: AppPreferenceKey.inlineDictation))
         } catch {
             phase = .idle
             destination = nil
@@ -284,6 +316,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         guard phase == .recording, let recorder = transcriber else { return }
+        let stoppedAt = ProcessInfo.processInfo.systemUptime
         phase = .finishing
         overlayState.isRecording = false
         overlayState.message = ""
@@ -322,6 +355,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else {
                 let copy = UserDefaults.standard.bool(forKey: AppPreferenceKey.autoCopyWhenNoFocusedInput)
                 let message = self.destination?.deliver(result.text, copyIfNeeded: copy) ?? "Saved in History"
+                let ms = self.milliseconds(since: stoppedAt)
+                self.timing.notice("finish_ms=\(ms, privacy: .public)")
                 self.notice(message, success: true)
             }
         }

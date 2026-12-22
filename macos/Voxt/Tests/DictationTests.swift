@@ -18,12 +18,32 @@ final class CountingEngine: SegmentRecognizing {
     func recognize(_ pcm: URL) throws -> String { calls += 1; return try engine.recognize(pcm) }
 }
 
+/// The first worker deliberately dies. Subsequent checkpoints must return
+/// to streaming without losing the PCM captured before the crash.
+final class CrashOnce: SegmentRecognizing {
+    private let engine: LocalEngine
+    var streams = 0
+    var recoveries = 0
+    init(_ engine: LocalEngine) { self.engine = engine }
+    func openStream() throws -> LiveRecognizing? {
+        streams += 1
+        if streams == 1 {
+            return try LocalSpeechStream(executable: URL(fileURLWithPath: CommandLine.arguments[0]))
+        }
+        return try engine.openStream()
+    }
+    func recognize(_ pcm: URL) throws -> String {
+        recoveries += 1
+        return try engine.recognize(pcm)
+    }
+}
+
 /// Drive the same recording lifecycle without asking for microphone access.
 final class TestInput: MicrophoneInput {
     var receive: (@Sendable (AVAudioPCMBuffer) -> Void)?
     var ready: ((Bool) -> Void)?
     var stopped = false
-    func start(device: AudioDeviceID, receive: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
+    func start(device: String, receive: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
                ready: @escaping (Bool) -> Void) {
         self.receive = receive
         self.ready = ready
@@ -182,7 +202,7 @@ struct DictationTests {
         let recorder = LocalTranscriber(draft: draft, recognizer: engine) { input }
         var interrupted = false
         var seconds = 0
-        recorder.startRecording(device: 0, level: { _, time in seconds = time }, preview: { _ in },
+        recorder.startRecording(device: "", level: { _, time in seconds = time }, preview: { _ in },
                                 connecting: {}, interrupted: { _ in interrupted = true })
         guard let receive = input.receive else { throw CheckFailed(description: "missing receiver") }
         if #available(macOS 27, *) {
@@ -231,7 +251,7 @@ struct DictationTests {
                 inputs.append(source)
                 return source
             }
-            recorder.startRecording(device: 0, level: { _, _ in levels += 1 }, preview: { _ in },
+            recorder.startRecording(device: "", level: { _, _ in levels += 1 }, preview: { _ in },
                                     connecting: {}, interrupted: { failed = $0 })
             return recorder
         }
@@ -322,6 +342,81 @@ struct DictationTests {
     }
 
     @MainActor
+    static func liveDictation(in home: URL, rate: Double) async throws {
+        let draft = try DictationDraft.start(in: home)
+        var pcm = try audio(1)
+        if rate == 48_000 {
+            // A 48 kHz mono fixture exercises the production resampler and
+            // the selected device buffer cadence without accessing the mic.
+            pcm = pcm.withUnsafeBytes { raw -> Data in
+                var expanded = [Int16]()
+                for value in raw.bindMemory(to: Int16.self) {
+                    expanded.append(contentsOf: [value, value, value])
+                }
+                return expanded.withUnsafeBytes { Data($0) }
+            }
+        }
+        let expectedText = try expected(1)
+        let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate,
+                                   channels: 1, interleaved: false)!
+        var updates = [String]()
+        var failed = false
+        let clock = ProcessInfo.processInfo
+        let start = clock.systemUptime
+        var first: Int?
+        let stream = RecordingStream(draft: draft, engine: engine, level: { _, _ in }, preview: { text in
+            if first == nil { first = Int((clock.systemUptime - start) * 1000) }
+            updates.append(text)
+        }, failure: { failed = true })
+        let receive = stream.receiver()
+        for offset in stride(from: 0, to: pcm.count, by: Int(QueueMicrophone.bufferBytes(rate: rate))) {
+            let count = min(Int(QueueMicrophone.bufferBytes(rate: rate)), pcm.count - offset)
+            let due = start + Double(offset + count) / (rate * 2) - clock.systemUptime
+            if due > 0 { try await Task.sleep(nanoseconds: UInt64(due * 1e9)) }
+            let block = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count / 2))!
+            block.frameLength = block.frameCapacity
+            _ = pcm.copyBytes(to: UnsafeMutableRawBufferPointer(start: block.int16ChannelData![0], count: count),
+                              from: offset..<(offset + count))
+            receive(block)
+        }
+        try check(updates.count > 2 && !manager.fileExists(atPath: draft.file(0)
+            .deletingPathExtension().appendingPathExtension("txt").path), "live updates before first checkpoint")
+        let stop = clock.systemUptime
+        let (collected, interrupted): (Transcript?, Bool) = await withCheckedContinuation { continuation in
+            stream.finish { continuation.resume(returning: ($0, $1)) }
+        }
+        guard let result = collected, let first else { throw CheckFailed(description: "no streaming output") }
+        try check(!failed && !interrupted && result.text == expectedText && result.missing == 0, "stream final")
+        try check(updates.last == result.text && zip(updates, updates.dropFirst()).allSatisfy {
+            $1.hasPrefix($0) && $1 != $0
+        }, "streamed only new text")
+        let history = TranscriptionHistoryStore(home: home)
+        try history.commit(result, draft: draft, interrupted: false)
+        let ms = Int((clock.systemUptime - stop) * 1000)
+        print("PASS  \(Int(rate)) Hz, 20 ms paced PCM, first text \(first) ms, \(updates.count) updates, stop through history \(ms) ms")
+    }
+
+    @MainActor
+    static func workerFailure(in home: URL) throws {
+        let draft = try DictationDraft.start(in: home)
+        let service = CrashOnce(engine)
+        let runner = StreamingTranscript(draft: draft, engine: service, preview: { _ in })
+        runner.prepare()
+        let writer = PCMWriter(draft: draft, samplesReady: runner.append, sealed: runner.seal)
+        for index in 1...2 {
+            let pcm = try audio(index)
+            try writer.append(pcm.prefix(640))
+            try writer.append(pcm.dropFirst(640))
+            try writer.seal()
+        }
+        let result = try draft.collect()
+        try check(service.streams == 2 && service.recoveries == 1 && result.missing == 0,
+                  "restart only the crashed helper")
+        try check(try result.text == expected(1) + expected(2), "worker failure recovered")
+        print("PASS  SIGKILL streaming worker mid-input, exact checkpoint recovery, next utterance live")
+    }
+
+    @MainActor
     static func longRecording(in home: URL) async throws {
         let draft = try DictationDraft.start(in: home)
         let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: false)!
@@ -358,22 +453,30 @@ struct DictationTests {
         try check(abs(result.duration - Double(input.count) / 32_000) < 0.01, "long capture duration")
         let body = result.text.filter { $0.isLetter }
         let reference = wanted.filter { $0.isLetter }
-        try check(body == reference && previews == 30, "long transcription (\(previews) chunks): \(body.prefix(120))")
+        try check(body == reference && previews > 60, "long transcription (\(previews) chunks): \(body.prefix(120))")
         let history = TranscriptionHistoryStore(home: home)
         try history.commit(result, draft: draft, interrupted: false)
         try check(history.entries.first?.text == result.text, "long history")
-        print("PASS  \(result.duration) seconds, \(previews) phrases, all \(body.count) Chinese characters in sequence")
+        print("PASS  \(result.duration) seconds, \(previews) partial updates, all \(body.count) Chinese characters in sequence")
     }
 
     @MainActor
     static func main() async {
         do {
+            if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--stream" {
+                _ = FileHandle.standardInput.readData(ofLength: 4)
+                kill(getpid(), SIGKILL)
+                exit(1)
+            }
             if CommandLine.arguments.count == 4 {
                 try crash(in: URL(fileURLWithPath: CommandLine.arguments[3]))
                 return
             }
             let root = manager.temporaryDirectory.appendingPathComponent("VoxtTests-\(UUID().uuidString)")
             defer { try? manager.removeItem(at: root) }
+            try await liveDictation(in: root.appendingPathComponent("live"), rate: 16_000)
+            try await liveDictation(in: root.appendingPathComponent("native"), rate: 48_000)
+            try workerFailure(in: root.appendingPathComponent("worker"))
             try await offlineInput(in: root.appendingPathComponent("manual"))
             try await bluetooth(in: root.appendingPathComponent("bluetooth"))
             try checkConversion()
