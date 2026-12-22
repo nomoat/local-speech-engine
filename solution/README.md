@@ -14,7 +14,7 @@ The compiled engine uses Accelerate, libc++ and libSystem. It runs offline witho
 
 ## Streaming input
 
-For a readable replay of the partial and final responses, run `python3 tools/stream_pcm.py assets/samples/public_01.pcm` from the repository root. The timestamps measure audio sent in 20 ms packets. Both file mode and streaming mode use the same quantized model. See [model capabilities](../docs/MODEL_CAPABILITIES.md) for the separate text entity extractor and the limits of second-pass decoding and voice activity detection.
+For a readable replay of the partial and final responses, run `python3 tools/stream_pcm.py assets/samples/public_01.pcm` from the repository root. The timestamps measure audio sent in 20 ms packets. Both file mode and streaming mode use the same quantized model. A separate [second-pass command](../nonstream/README.md) runs the Metal model on Apple Silicon. See [model capabilities](../docs/MODEL_CAPABILITIES.md) for the optional text entity extractor and current voice activity detection limits.
 
 Run `./solution/asr-engine --stream` with binary pipes. Use the following request and response format.
 

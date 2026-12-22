@@ -16,4 +16,5 @@ Use headerless mono 16 kHz signed 16-bit little-endian PCM. See the [model guide
 - [MLX and ONNX examples](safetensors-demo/)
 - [Voxt Local for macOS](macos/Voxt/)
 - [Streaming library for iOS](apple/VoiceLocalASR/)
+- [Second pass](nonstream/)
 - [Local entity extraction](tools/context_ner.py)

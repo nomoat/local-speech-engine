@@ -8,6 +8,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import stream_pcm as stream
@@ -17,6 +18,21 @@ ROOT = stream.ENGINE.parents[1]
 
 
 class StreamTests(unittest.TestCase):
+    def test_second_pass_reuses_audio_and_finishes_once(self):
+        pcm = bytes(range(256)) * 3
+        proc = SimpleNamespace(stdin=io.BytesIO(),
+                               stdout=io.BytesIO((stream.LENGTH.pack(1) + b"a") * 3))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.pcm"
+            path.write_bytes(pcm)
+            with patch.object(stream, "transcribe_again", return_value="b") as second:
+                result = list(stream.replay(proc, path, second_pass=True, hotwords=["\u674e\u6c90\u7136"]))
+        second.assert_called_once_with(pcm, ["\u674e\u6c90\u7136"])
+        self.assertEqual(result, [
+            {"audio_ms": 20, "pass": "stream", "final": False, "text": "a"},
+            {"audio_ms": 24, "pass": "nonstream", "final": True, "text": "b"},
+        ])
+
     def test_short_last_block_and_delayed_text(self):
         def packet(payload):
             return stream.LENGTH.pack(len(payload)) + payload

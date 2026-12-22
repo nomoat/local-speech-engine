@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+if ! test -x "$here/.venv/bin/python"; then
+    echo "Run $here/setup.sh once to set up the local recognizer." >&2
+    exit 1
+fi
+export PYTHONPATH="$(dirname "$here")"
+export HF_HUB_OFFLINE=1
+export TOKENIZERS_PARALLELISM=false
+exec "$here/.venv/bin/python" -P -m nonstream "$@"

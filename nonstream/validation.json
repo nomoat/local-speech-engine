@@ -1,0 +1,85 @@
+{
+  "description": "Development comparison on regenerated synthetic speech, spoken mode.",
+  "macos": "27.2",
+  "device": "Apple M5 Pro",
+  "audio_sec": 343.9325625,
+  "concatenated_pcm_sha256": "2a891a10a1a8d171edf14d0fc2403de3e105bbc45959636ea297832de1592b1f",
+  "init_sec": 0.3909,
+  "individual": {
+    "reference": {
+      "exact": 49,
+      "cases": 80,
+      "edits": 48,
+      "characters": 1428,
+      "cer": 0.033613
+    },
+    "reference_no_punctuation_lowercase": {
+      "exact": 79,
+      "cases": 80,
+      "edits": 1,
+      "characters": 1365,
+      "cer": 0.000733
+    },
+    "script_no_punctuation_lowercase": {
+      "exact": 78,
+      "cases": 80,
+      "edits": 2,
+      "characters": 1367,
+      "cer": 0.001463
+    },
+    "total_sec": 12.0588,
+    "median_sec": 0.124
+  },
+  "concatenated": {
+    "reference": {
+      "exact": 0,
+      "cases": 1,
+      "edits": 119,
+      "characters": 1428,
+      "cer": 0.083333
+    },
+    "reference_no_punctuation_lowercase": {
+      "exact": 0,
+      "cases": 1,
+      "edits": 2,
+      "characters": 1365,
+      "cer": 0.001465
+    },
+    "script_no_punctuation_lowercase": {
+      "exact": 0,
+      "cases": 1,
+      "edits": 3,
+      "characters": 1367,
+      "cer": 0.002195
+    },
+    "segments": 21,
+    "total_sec": 10.4363
+  },
+  "continuous": {
+    "Tingting": {
+      "audio_sec": 80.5946875,
+      "script_no_punctuation_lowercase": {
+        "exact": 1,
+        "cases": 1,
+        "edits": 0,
+        "characters": 371,
+        "cer": 0.0
+      }
+    },
+    "Flo": {
+      "audio_sec": 63.3880625,
+      "script_no_punctuation_lowercase": {
+        "exact": 1,
+        "cases": 1,
+        "edits": 0,
+        "characters": 371,
+        "cer": 0.0
+      }
+    }
+  },
+  "spelling_hint": {
+    "no_hint": "\u8bf7\u628a\u4f1a\u8bae\u7eaa\u8981\u53d1\u7ed9\u5f20\u5c71\uff0c\u4e0b\u53483\u70b9\u524d\u4ea4\u7ed9\u6211\u3002",
+    "\u5f20\u73ca": "\u8bf7\u628a\u4f1a\u8bae\u7eaa\u8981\u53d1\u7ed9\u5f20\u73ca\uff0c\u4e0b\u53483\u70b9\u524d\u4ea4\u7ed9\u6211\u3002"
+  },
+  "mlx_peak_bytes": 1631503904
+}

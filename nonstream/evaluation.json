@@ -1,0 +1,44 @@
+{
+  "task": "local-speech-engine-v1",
+  "solution": "nonstream/asr-nonstream",
+  "cases": [
+    {
+      "id": "public_01",
+      "ok": true,
+      "exact": true,
+      "cer": 0.0,
+      "wall_sec": 0.59,
+      "exit_code": 0,
+      "expected": "\u4eca\u5929\u5929\u6c14\u4e0d\u9519,\u6211\u4eec\u4e00\u8d77\u53bb\u516c\u56ed\u6563\u6b65\u5427",
+      "actual": "\u4eca\u5929\u5929\u6c14\u4e0d\u9519,\u6211\u4eec\u4e00\u8d77\u53bb\u516c\u56ed\u6563\u6b65\u5427",
+      "stderr_tail": ""
+    },
+    {
+      "id": "public_02",
+      "ok": true,
+      "exact": true,
+      "cer": 0.0,
+      "wall_sec": 0.594,
+      "exit_code": 0,
+      "expected": "\u8bf7\u5e2e\u6211\u6253\u5f00\u660e\u5929\u7684\u4f1a\u8bae\u63d0\u9192",
+      "actual": "\u8bf7\u5e2e\u6211\u6253\u5f00\u660e\u5929\u7684\u4f1a\u8bae\u63d0\u9192",
+      "stderr_tail": ""
+    },
+    {
+      "id": "public_03",
+      "ok": true,
+      "exact": true,
+      "cer": 0.0,
+      "wall_sec": 0.563,
+      "exit_code": 0,
+      "expected": "\u4eba\u5de5\u667a\u80fd\u6b63\u5728\u6539\u53d8\u6211\u4eec\u7684\u751f\u6d3b",
+      "actual": "\u4eba\u5de5\u667a\u80fd\u6b63\u5728\u6539\u53d8\u6211\u4eec\u7684\u751f\u6d3b",
+      "stderr_tail": ""
+    }
+  ],
+  "summary": {
+    "passed": true,
+    "cases_ok": 3,
+    "cases_total": 3
+  }
+}
