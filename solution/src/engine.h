@@ -69,6 +69,9 @@ struct DecoderBlock {
 
 struct Model {
     explicit Model(const std::filesystem::path& directory);
+    // Standalone bundles can supply the five verified shards directly.
+    struct ShardDirectory { std::filesystem::path path; };
+    explicit Model(const ShardDirectory& shards);
 
     // Keep the read-only model mappings alive for all the views below.
     std::array<std::shared_ptr<const uint8_t>, 5> files;

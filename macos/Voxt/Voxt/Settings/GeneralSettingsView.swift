@@ -1,0 +1,201 @@
+import SwiftUI
+import CoreAudio
+import AVFoundation
+import ApplicationServices
+import AppKit
+
+struct GeneralSettingsView: View {
+    @AppStorage(AppPreferenceKey.selectedInputDeviceID) private var selectedInputDeviceIDRaw = 0
+    @AppStorage(AppPreferenceKey.interactionSoundsEnabled) private var interactionSoundsEnabled = false
+    @AppStorage(AppPreferenceKey.overlayPosition) private var overlayPositionRaw = OverlayPosition.bottom.rawValue
+    @AppStorage(AppPreferenceKey.autoCopyWhenNoFocusedInput) private var autoCopyWhenNoFocusedInput = true
+    @AppStorage(AppPreferenceKey.launchAtLogin) private var launchAtLogin = false
+    @AppStorage(AppPreferenceKey.showInDock) private var showInDock = false
+
+    @State private var inputDevices: [AudioInputDevice] = []
+    @State private var launchAtLoginError: String?
+
+    @State private var mic = AVCaptureDevice.authorizationStatus(for: .audio)
+    @State private var accessibility = AXIsProcessTrusted()
+    @State private var requestedAccess = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            GroupBox {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Permissions").font(.headline)
+                    HStack {
+                        Text("Microphone").foregroundStyle(.secondary)
+                        Spacer()
+                        if mic == .authorized {
+                            Label("Allowed", systemImage: "checkmark.circle")
+                        } else {
+                            Button(mic == .notDetermined ? "Allow Recording" : "Microphone Settings") {
+                                if mic == .notDetermined {
+                                    Task {
+                                        _ = await AVCaptureDevice.requestAccess(for: .audio)
+                                        refreshPermissions()
+                                    }
+                                } else {
+                                    openPrivacy("Microphone")
+                                }
+                            }
+                        }
+                    }
+                    HStack {
+                        Text("Accessibility").foregroundStyle(.secondary)
+                        Spacer()
+                        if accessibility {
+                            Label("Allowed", systemImage: "checkmark.circle")
+                        } else {
+                            Button(requestedAccess ? "Accessibility Settings" : "Enable Fn and Text Insertion") {
+                                if requestedAccess {
+                                    openPrivacy("Accessibility")
+                                } else {
+                                    requestedAccess = true
+                                    let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+                                    _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
+                                }
+                            }
+                        }
+                    }
+                    Text("Fn and automatic text insertion need Accessibility access. You can also start from the menu bar and paste with ⌘V. Voxt records only during dictation.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+            }
+            GroupBox {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Audio")
+                        .font(.headline)
+
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Microphone")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("Microphone", selection: $selectedInputDeviceIDRaw) {
+                            Text("System Default").tag(0)
+                            ForEach(inputDevices) { device in
+                                Text(device.name).tag(Int(device.id))
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 260)
+                    }
+
+                    Toggle("Play Sounds", isOn: $interactionSoundsEnabled)
+                    Text("Play a sound when dictation starts and stops.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+            }
+
+            GroupBox {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Dictation Overlay")
+                        .font(.headline)
+
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Position")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("Position", selection: $overlayPositionRaw) {
+                            ForEach(OverlayPosition.allCases) { position in
+                                Text(position.title).tag(position.rawValue)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .frame(width: 180, alignment: .trailing)
+                    }
+
+                    Text("Show the elapsed time and the latest sentence.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+            }
+
+            GroupBox {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Output")
+                        .font(.headline)
+
+                    Toggle("Copy locally if text insertion fails", isOn: $autoCopyWhenNoFocusedInput)
+                    Text("If you switch apps or recording stops unexpectedly, find the transcript in History.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+            }
+
+            GroupBox {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("App Behavior")
+                        .font(.headline)
+
+                    Toggle("Open at Login", isOn: Binding(get: { launchAtLogin }, set: { enabled in
+                        do {
+                            try AppBehaviorController.setLaunchAtLogin(enabled)
+                            launchAtLogin = AppBehaviorController.launchAtLoginIsEnabled()
+                            launchAtLoginError = nil
+                        } catch {
+                            launchAtLoginError = "Could not change this setting. Check Login Items in System Settings."
+                        }
+                    }))
+                    Text("Start Voxt Local when you log in to this Mac.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Toggle("Show in Dock", isOn: $showInDock)
+                    Text("You can always open Settings from the menu bar.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    if let launchAtLoginError {
+                        Text(launchAtLoginError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+            }
+        }
+        .onAppear {
+            refreshInputDevices()
+            refreshPermissions()
+            launchAtLogin = AppBehaviorController.launchAtLoginIsEnabled()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshPermissions()
+            refreshInputDevices()
+        }
+        .onChange(of: showInDock) { _, newValue in
+            AppBehaviorController.applyDockVisibility(showInDock: newValue)
+        }
+    }
+
+    private func refreshInputDevices() {
+        inputDevices = AudioInputDeviceManager.availableInputDevices()
+        if !inputDevices.contains(where: { Int($0.id) == selectedInputDeviceIDRaw }) {
+            selectedInputDeviceIDRaw = 0
+        }
+    }
+
+    private func refreshPermissions() {
+        mic = AVCaptureDevice.authorizationStatus(for: .audio)
+        accessibility = AXIsProcessTrusted()
+    }
+
+    private func openPrivacy(_ pane: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\(pane)") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}

@@ -135,8 +135,11 @@ void Linear::expand(float* dst) const {
         unpack<8>(*this, dst);
 }
 
-Model::Model(const std::filesystem::path& directory) {
-    auto folder = directory / kCache;
+Model::Model(const std::filesystem::path& directory)
+    : Model(ShardDirectory{directory / kCache}) {}
+
+Model::Model(const ShardDirectory& shards) {
+    const auto& folder = shards.path;
     for (size_t i = 0; i < files.size(); ++i) files[i] = mapShard(folder, i);
 
     Layout data{*this};

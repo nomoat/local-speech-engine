@@ -10,15 +10,24 @@
 namespace fs = std::filesystem;
 namespace {
 
+#ifdef VOXT_LOCAL
+asr::Model::ShardDirectory modelDirectory() {
+#else
 fs::path modelDirectory() {
     if (auto* model = std::getenv("ASR_MODEL"); model && *model) return model;
     if (auto* root = std::getenv("ASR_ASSETS"); root && *root)
         return fs::path(root) / "model";
+#endif
     uint32_t n = 0;
     _NSGetExecutablePath(nullptr, &n);
     std::vector<char> name(n);
     if (_NSGetExecutablePath(name.data(), &n)) throw std::runtime_error("cannot locate executable");
-    return fs::canonical(name.data()).parent_path().parent_path() / "assets/model";
+    const auto root = fs::canonical(name.data()).parent_path().parent_path();
+#ifdef VOXT_LOCAL
+    return {root / "Resources/cpu"};
+#else
+    return root / "assets/model";
+#endif
 }
 
 std::vector<int16_t> readPCM(const fs::path& file) {
