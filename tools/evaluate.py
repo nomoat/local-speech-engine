@@ -72,7 +72,7 @@ def main():
 
     report = {
         "task": "local-speech-engine-v1",
-        "solution": str(solution),
+        "solution": str(solution.relative_to(ROOT) if ROOT in solution.parents else solution),
         "cases": [],
         "summary": {},
     }
