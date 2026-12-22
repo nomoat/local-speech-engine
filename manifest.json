@@ -1,0 +1,294 @@
+{
+  "name": "Local Speech Engine",
+  "files": [
+    {
+      "path": "assets/samples/public_01.pcm",
+      "size": 132056,
+      "sha256": "56b4f19b0c7175474e1c2ed6acda76be20114ad0ec3dc51f15f34311ad69bfdc"
+    },
+    {
+      "path": "assets/samples/public_02.pcm",
+      "size": 94160,
+      "sha256": "87dbc6c121a5c48f02b622cd63bf27b479a829a7951ea7a3fa8a149d7c2fe61b"
+    },
+    {
+      "path": "assets/samples/public_03.pcm",
+      "size": 91528,
+      "sha256": "e72630ffaf4731e12d6185f408a112fe735e7cae4e6fa06cd8f6013586c4b79c"
+    },
+    {
+      "path": "assets/samples/public_01.expected.json",
+      "size": 105,
+      "sha256": "cf390ac50f3df31f5aff5b8b7c5a7dfa351932f3f24c77da886ceafda75adb89"
+    },
+    {
+      "path": "assets/samples/public_02.expected.json",
+      "size": 75,
+      "sha256": "7404b95f02052e7e7a92b9335b70fea80d75734dc832e8545624459faf8ec431"
+    },
+    {
+      "path": "assets/samples/public_03.expected.json",
+      "size": 81,
+      "sha256": "c42e899eaeb3edc936ed7bb52707dfa2bd6cb4d7f56687ea825290965607714b"
+    },
+    {
+      "path": "assets/model/common/parameters.bin",
+      "size": 1608,
+      "sha256": "5e062a0ec0cf900cfaef2b94e0a2668f1b231f123b564b0e567b9d6ca33490e6",
+      "hub_path": "common/parameters.bin"
+    },
+    {
+      "path": "assets/model/common/vocab.bin",
+      "size": 520327,
+      "sha256": "61aef701c9871ef5605362943f3d4a73b2a4409cd280086b1a7999cf974baf53",
+      "hub_path": "common/vocab.bin"
+    },
+    {
+      "path": "assets/model/context/lexicon.json.gz",
+      "size": 1758269,
+      "sha256": "fd442cf3f4feacc766f6296ab0d6e81125475c8cb3934d9efaa3cb5b7a343aaa",
+      "hub_path": "context/lexicon.json.gz"
+    },
+    {
+      "path": "assets/model/context/ner_model/car.bin",
+      "size": 1903552,
+      "sha256": "feb5920d8fd42ea3d90e5430726002da81c4bf4ce7e2c582394746ec7b8dc58d",
+      "hub_path": "context/ner_model/car.bin"
+    },
+    {
+      "path": "assets/model/context/ner_model/digi.bin",
+      "size": 924183,
+      "sha256": "e3da4c23f49ffae49484b28cfa85e2e709474f3d5d3de166455fac99c4c86759",
+      "hub_path": "context/ner_model/digi.bin"
+    },
+    {
+      "path": "assets/model/context/ner_model/food.bin",
+      "size": 4040884,
+      "sha256": "de48bcc52bfb151db66c74f9b6f37f7b2553d660242f8f1b211b8197bd49234d",
+      "hub_path": "context/ner_model/food.bin"
+    },
+    {
+      "path": "assets/model/context/ner_model/general.bin",
+      "size": 110419698,
+      "sha256": "ad01a814aefe7faedc0eac52e07bf132463ba73dad4529c102044d0eb697ce7d",
+      "hub_path": "context/ner_model/general.bin"
+    },
+    {
+      "path": "assets/model/context/ner_model/med.bin",
+      "size": 2972449,
+      "sha256": "0da3fd06a2d431d5c8467999ae2a05170c685651350a48d1cce8ada121429919",
+      "hub_path": "context/ner_model/med.bin"
+    },
+    {
+      "path": "assets/model/context/ner_model/video.bin",
+      "size": 49529749,
+      "sha256": "7c9d58ab016e0780caee086413066f56c4e6137eafd37c813e2600a591497e8f",
+      "hub_path": "context/ner_model/video.bin"
+    },
+    {
+      "path": "assets/model/cpu/0_0_0_0_0.static",
+      "size": 67108864,
+      "sha256": "12fab8fc44e716d731fef95672bfc11fad914e37c0ff769801236937f5d900fe",
+      "hub_path": "cpu/0_0_0_0_0.static"
+    },
+    {
+      "path": "assets/model/cpu/0_0_0_0_1.static",
+      "size": 67108864,
+      "sha256": "fbd938241236dc973553f8602f7d1359d7ef0454cfd155199755d02a4192c01b",
+      "hub_path": "cpu/0_0_0_0_1.static"
+    },
+    {
+      "path": "assets/model/cpu/0_0_0_0_2.static",
+      "size": 67108864,
+      "sha256": "2049aa0a4366a46865ff8850ab634652d22c91e805e1ee0e8308ce52cd8979b3",
+      "hub_path": "cpu/0_0_0_0_2.static"
+    },
+    {
+      "path": "assets/model/cpu/0_0_0_0_3.static",
+      "size": 67108864,
+      "sha256": "68deb9b67c02641f89364d227ba2356592ea4cdd8abe7f18be80c541296af808",
+      "hub_path": "cpu/0_0_0_0_3.static"
+    },
+    {
+      "path": "assets/model/cpu/0_0_0_0_4.static",
+      "size": 67108864,
+      "sha256": "b5552ef1bbb87641e8f80240cdcab95e99b798af61ca14e56aa651cde171258a",
+      "hub_path": "cpu/0_0_0_0_4.static"
+    },
+    {
+      "path": "assets/model/metal/1_0_0_0_0.metal.weight",
+      "size": 67108864,
+      "sha256": "7ba8abe28e8e38746943a9116621a5fd35fd5571d136a8d66f37bf50d446bf69",
+      "hub_path": "metal/1_0_0_0_0.metal.weight"
+    },
+    {
+      "path": "assets/model/metal/1_0_0_0_1.metal.weight",
+      "size": 67108864,
+      "sha256": "7a8ec7418ce5b3e78376d760ebf16c4e6298f22310332fccc977968848792779",
+      "hub_path": "metal/1_0_0_0_1.metal.weight"
+    },
+    {
+      "path": "assets/model/metal/1_0_0_0_10.metal.weight",
+      "size": 67108864,
+      "sha256": "8c090018d959b90ed4b98cf52241ee94069f51314b12fa198222849a050e92fc",
+      "hub_path": "metal/1_0_0_0_10.metal.weight"
+    },
+    {
+      "path": "assets/model/metal/1_0_0_0_11.metal.weight",
+      "size": 67108864,
+      "sha256": "b3a5e16d8efe69974a46d3e0f5c3fe0eebb343f3c29a83c572187f21df830be8",
+      "hub_path": "metal/1_0_0_0_11.metal.weight"
+    },
+    {
+      "path": "assets/model/metal/1_0_0_0_12.metal.weight",
+      "size": 67108864,
+      "sha256": "494c7b8767b845ae0015c3b3254defa985afd84add0054cfed2a831793673667",
+      "hub_path": "metal/1_0_0_0_12.metal.weight"
+    },
+    {
+      "path": "assets/model/metal/1_0_0_0_13.metal.weight",
+      "size": 67108864,
+      "sha256": "46529d33802a734d9f08a331aeb5f613dbd85d17d92a0c4689540f1297b2b751",
+      "hub_path": "metal/1_0_0_0_13.metal.weight"
+    },
+    {
+      "path": "assets/model/metal/1_0_0_0_14.metal.weight",
+      "size": 67108864,
+      "sha256": "88c2b530ffd642508488c55371ac8a1c421f4c4fa07f24bb79be43eb9b0f3f4b",
+      "hub_path": "metal/1_0_0_0_14.metal.weight"
+    },
+    {
+      "path": "assets/model/metal/1_0_0_0_15.metal.weight",
+      "size": 119144448,
+      "sha256": "3a961221f64b28560a10cfa426a3509e5a56ca133f648030ca7964e6cfa7d40f",
+      "hub_path": "metal/1_0_0_0_15.metal.weight"
+    },
+    {
+      "path": "assets/model/metal/1_0_0_0_2.metal.weight",
+      "size": 67108864,
+      "sha256": "5957f4760fa5ce45b22b5848120ce3b73ecb1a85f7efeff09e679eb504637781",
+      "hub_path": "metal/1_0_0_0_2.metal.weight"
+    },
+    {
+      "path": "assets/model/metal/1_0_0_0_3.metal.weight",
+      "size": 67108864,
+      "sha256": "720f138dfd1c9799b01ef77e48abcbdc9cf3a5b37ec121ed9c42fbf363674d68",
+      "hub_path": "metal/1_0_0_0_3.metal.weight"
+    },
+    {
+      "path": "assets/model/metal/1_0_0_0_4.metal.weight",
+      "size": 67108864,
+      "sha256": "af56464cae63ff83e86329882ed579aa5c12ec0eb9eea0107f1ce02296240c3e",
+      "hub_path": "metal/1_0_0_0_4.metal.weight"
+    },
+    {
+      "path": "assets/model/metal/1_0_0_0_5.metal.weight",
+      "size": 67108864,
+      "sha256": "2baad790d7d9c6ed5bf5e12073f48ebece36d98111f33523e6265f8cc6723c65",
+      "hub_path": "metal/1_0_0_0_5.metal.weight"
+    },
+    {
+      "path": "assets/model/metal/1_0_0_0_6.metal.weight",
+      "size": 67108864,
+      "sha256": "1b98736e0efcba9b37ffefe2d6c8170f7a71a11ba9e36d437ed2d1f5663c6dbc",
+      "hub_path": "metal/1_0_0_0_6.metal.weight"
+    },
+    {
+      "path": "assets/model/metal/1_0_0_0_7.metal.weight",
+      "size": 67108864,
+      "sha256": "9926e815cdcd3c325df4d8e5e7fb14dd005b0ac29aa94765a3fe81ef100bfe44",
+      "hub_path": "metal/1_0_0_0_7.metal.weight"
+    },
+    {
+      "path": "assets/model/metal/1_0_0_0_8.metal.weight",
+      "size": 67108864,
+      "sha256": "a96d485622b5269d226e298ed533741864583144e41806c6ca82efb9b7a99f78",
+      "hub_path": "metal/1_0_0_0_8.metal.weight"
+    },
+    {
+      "path": "assets/model/metal/1_0_0_0_9.metal.weight",
+      "size": 67108864,
+      "sha256": "4e1150299ac14a94c048a6f562c9e1fe02ca773294e34bf6df34b2d50e9b5243",
+      "hub_path": "metal/1_0_0_0_9.metal.weight"
+    },
+    {
+      "path": "assets/model/metal/prompt.json",
+      "size": 1626,
+      "sha256": "e22c4e8405846aac036cf16672782b5c4639bcb95c54ea59b11d4934f8166528",
+      "hub_path": "metal/prompt.json"
+    },
+    {
+      "path": "assets/model/metal/tokenizer.json",
+      "size": 11883696,
+      "sha256": "f6bd848f52451824a3033a9f1e67eea5b399a13c90f845a332d3a29537e05827",
+      "hub_path": "metal/tokenizer.json"
+    },
+    {
+      "path": "safetensors-demo/network.onnx",
+      "size": 856741,
+      "sha256": "fc4370168a95bd30ad728ce70283e009d82d98b4fd036f09308371dccedd8285",
+      "hub_path": "network.onnx"
+    },
+    {
+      "path": "vad/weights/config.json",
+      "size": 17309,
+      "sha256": "78f70d99837b2d3fbecba32003f0ba1dbc09575596123ee3c53631851b81ad58",
+      "hub_path": "vad/config.json"
+    },
+    {
+      "path": "vad/weights/model.safetensors",
+      "size": 1144924,
+      "sha256": "c00d039c310db7861994268c8349486d2a872ad5751376a959b75f3c3899b4b9",
+      "hub_path": "vad/model.safetensors"
+    },
+    {
+      "path": "safetensors-demo/weights/config.json",
+      "size": 13535,
+      "sha256": "721906476e7ad4edb6dca88858532ca30584e3f3eb253fd45d34b39b149ceb0a",
+      "hub_path": "weights/config.json"
+    },
+    {
+      "path": "safetensors-demo/weights/model.safetensors",
+      "size": 2475295168,
+      "sha256": "c58342644e9accc2967060d3ca1ff219ec5457af3a8e127d2fdcc439984ed3c7",
+      "hub_path": "weights/model.safetensors"
+    },
+    {
+      "path": "safetensors-demo/weights/vocab.json",
+      "size": 783510,
+      "sha256": "062e826bc8a73bc76ee98c067d93b92b7296f7f2bed3d721622071cd6d507ee4",
+      "hub_path": "weights/vocab.json"
+    }
+  ],
+  "model": {
+    "model_version": "v1.1.0",
+    "huggingface": {
+      "repo_id": "sonicgg/local-speech-engine",
+      "revision": "5e70762cc4a6a1c7cdaaccda50be5cb9be477c75",
+      "tag": "v1.1.0"
+    }
+  },
+  "audio_format": {
+    "sample_rate": 16000,
+    "channels": 1,
+    "encoding": "s16le",
+    "container": "raw"
+  },
+  "public_cases": [
+    {
+      "id": "public_01",
+      "pcm": "assets/samples/public_01.pcm",
+      "expected": "assets/samples/public_01.expected.json"
+    },
+    {
+      "id": "public_02",
+      "pcm": "assets/samples/public_02.pcm",
+      "expected": "assets/samples/public_02.expected.json"
+    },
+    {
+      "id": "public_03",
+      "pcm": "assets/samples/public_03.pcm",
+      "expected": "assets/samples/public_03.expected.json"
+    }
+  ]
+}

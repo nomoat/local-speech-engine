@@ -1,0 +1,92 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace asr {
+
+using Samples = std::span<const int16_t>;
+constexpr int kRate = 16000;
+constexpr int kBands = 80;
+constexpr int kAcoustic = 880;
+constexpr int kHidden = 1024;
+constexpr int kPositions = 2048;
+constexpr int kVocab = 64000;
+
+// Row-major throughout. One row is one acoustic time step or one decoder input.
+struct Matrix {
+    int rows, cols;
+    std::vector<float> data;
+
+    Matrix(int r, int c) : rows(r), cols(c), data(size_t(r) * c) {}
+    float* operator[](int i) { return data.data() + size_t(i) * cols; }
+    const float* operator[](int i) const { return data.data() + size_t(i) * cols; }
+};
+
+struct Norm {
+    int width;
+    const float *gain, *shift;
+    void apply(const float* src, float* dst) const;
+    Matrix operator()(const Matrix& x) const;
+};
+
+struct Linear {
+    int in, out, bits;
+    const float *bias, *sums;
+    const uint8_t* tiles;
+    float inputScale;
+    void expand(float* dst) const;
+    Matrix operator()(Matrix x) const;
+    void add(Matrix x, Matrix& residual) const;
+};
+
+// The autoregressive decoder reuses these matrices at every step. Keep
+// them in their original 4-bit form to minimize memory traffic.
+struct PackedLinear {
+    int in, out;
+    const float *bias, *sums;
+    const uint8_t* tiles;
+    float inputScale;
+    void embedding(int token, float* dst) const;
+    void vector(const float* x, float* y, bool residual = false) const;
+};
+
+struct AcousticBlock {
+    Norm beforeFF, beforeAttention, beforeConv, afterDepthwise, beforeFF2, final;
+    Linear up, down, qkv, attentionOut, gate, pointwise, up2, down2;
+    const float *kernel, *bias;
+};
+
+struct DecoderBlock {
+    Norm beforeAttention, beforeFF;
+    PackedLinear qkv, attentionOut, up, down;
+};
+
+struct Model {
+    explicit Model(const std::filesystem::path& directory);
+
+    // Keep the read-only model mappings alive for all the views below.
+    std::array<std::shared_ptr<const uint8_t>, 5> files;
+    const int8_t* position;
+    const float *positionScale, *positionBias, *rotary;
+    Linear conv1, conv2, convOut, audio;
+    PackedLinear tokens;
+    std::array<AcousticBlock, 24> encoder;
+    std::array<DecoderBlock, 12> decoder;
+    Norm encoderNorm, decoderNorm;
+};
+
+void gelu(float* x, int n);
+void softmax(float* x, int n);
+
+Matrix features(Samples samples);
+Matrix encode(const Model& model, const Matrix& input);
+std::string decode(const Model& model, const Matrix& audio);
+std::string transcribe(const Model& model, Samples samples);
+
+} // namespace asr

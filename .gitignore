@@ -1,0 +1,42 @@
+# Local development and scratch files
+.DS_Store
+__pycache__/
+*.pyc
+*.tmp
+/build.*/
+.venv/
+node_modules/
+.cache/huggingface/
+.env
+.env.*
+
+# Built by live/build.sh
+/live/asr-live
+/solution/asr-engine
+
+# Local model assets. Keep weight files out of Git.
+/assets/model/*
+!/assets/model/README.md
+/safetensors-demo/weights/
+/safetensors-demo/weights-rebuilt/
+/safetensors-demo/network.onnx
+
+# Core ML exports contain weights. Keep them outside the repository.
+*.mlpackage/
+*.supplement
+*.mlmodelc/
+
+# Xcode user state and local app bundles
+xcuserdata/
+*.xcuserstate
+*.app/
+
+# Worker development state
+.wrangler/
+.dev.vars*
+
+# Generated from the verified model data, never source inputs for Git.
+/solution/src/cmvn.h
+/solution/src/scales.h
+/solution/vocab.bin
+/vad/weights/

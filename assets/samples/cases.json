@@ -1,0 +1,25 @@
+{
+  "audio_format": {
+    "sample_rate": 16000,
+    "channels": 1,
+    "encoding": "s16le",
+    "container": "raw"
+  },
+  "cases": [
+    {
+      "id": "public_01",
+      "pcm": "assets/samples/public_01.pcm",
+      "expected": "assets/samples/public_01.expected.json"
+    },
+    {
+      "id": "public_02",
+      "pcm": "assets/samples/public_02.pcm",
+      "expected": "assets/samples/public_02.expected.json"
+    },
+    {
+      "id": "public_03",
+      "pcm": "assets/samples/public_03.pcm",
+      "expected": "assets/samples/public_03.expected.json"
+    }
+  ]
+}

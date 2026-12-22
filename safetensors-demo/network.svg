@@ -1,0 +1,190 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1120" viewBox="0 0 1600 1120" role="img" aria-labelledby="title desc">
+<title id="title">Streaming speech recognition</title><desc id="desc">Two downsampling layers and 24 encoder blocks produce one audio vector every 160 ms. A 12-layer autoregressive decoder emits one token ID at a time.</desc>
+<defs>
+<marker id="m132C3C" markerWidth="8" markerHeight="8" refX="6" refY="3.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L7 3.5 L0 7 Z" fill="#132C3C"/></marker>
+<marker id="m506778" markerWidth="8" markerHeight="8" refX="6" refY="3.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L7 3.5 L0 7 Z" fill="#506778"/></marker>
+<marker id="m175790" markerWidth="8" markerHeight="8" refX="6" refY="3.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L7 3.5 L0 7 Z" fill="#175790"/></marker>
+<marker id="m006B67" markerWidth="8" markerHeight="8" refX="6" refY="3.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L7 3.5 L0 7 Z" fill="#006B67"/></marker>
+<marker id="m704394" markerWidth="8" markerHeight="8" refX="6" refY="3.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L7 3.5 L0 7 Z" fill="#704394"/></marker>
+</defs>
+<rect x="0" y="0" width="1600" height="1120" rx="0" fill="#FFFFFF" stroke="none" stroke-width="1.4" />
+<text x="52" y="65" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="41" font-weight="700" fill="#132C3C" text-anchor="start">Streaming speech recognition</text>
+<text x="54" y="105" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="500" fill="#506778" text-anchor="start">Inference for one audio segment</text>
+<text x="1546" y="58" font-family="Menlo,Consolas,monospace" font-size="19" font-weight="650" fill="#132C3C" text-anchor="end">ONNX   /   OPSET 17</text>
+<text x="1546" y="99" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="19" font-weight="500" fill="#506778" text-anchor="end">3,474 nodes · 882 external tensors · FP32</text>
+<rect x="54" y="139" width="222" height="94" rx="9" fill="#132C3C" stroke="none" stroke-width="1.4" />
+<text x="165" y="177" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="650" fill="#FFFFFF" text-anchor="middle">PCM input</text>
+<text x="165" y="209" font-family="Menlo,Consolas,monospace" font-size="17" font-weight="400" fill="#FFFFFF" text-anchor="middle">int16 [S]</text>
+<path d="M281 186h21" stroke="#132C3C" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m132C3C)"/>
+<rect x="308" y="139" width="222" height="94" rx="9" fill="#175790" stroke="none" stroke-width="1.4" />
+<text x="419" y="177" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="650" fill="#FFFFFF" text-anchor="middle">Front end</text>
+<text x="419" y="209" font-family="Menlo,Consolas,monospace" font-size="17" font-weight="400" fill="#FFFFFF" text-anchor="middle">[T, 880]</text>
+<path d="M535 186h21" stroke="#132C3C" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m132C3C)"/>
+<rect x="562" y="139" width="222" height="94" rx="9" fill="#006B67" stroke="none" stroke-width="1.4" />
+<text x="673" y="177" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="650" fill="#FFFFFF" text-anchor="middle">Encoder × 24</text>
+<text x="673" y="209" font-family="Menlo,Consolas,monospace" font-size="17" font-weight="400" fill="#FFFFFF" text-anchor="middle">[T, 880]</text>
+<path d="M789 186h21" stroke="#132C3C" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m132C3C)"/>
+<rect x="816" y="139" width="222" height="94" rx="9" fill="#175790" stroke="none" stroke-width="1.4" />
+<text x="927" y="177" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="650" fill="#FFFFFF" text-anchor="middle">Projection</text>
+<text x="927" y="209" font-family="Menlo,Consolas,monospace" font-size="17" font-weight="400" fill="#FFFFFF" text-anchor="middle">[A, 1024]</text>
+<path d="M1043 186h21" stroke="#132C3C" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m132C3C)"/>
+<rect x="1070" y="139" width="222" height="94" rx="9" fill="#704394" stroke="none" stroke-width="1.4" />
+<text x="1181" y="177" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="650" fill="#FFFFFF" text-anchor="middle">Decoder × 12</text>
+<text x="1181" y="209" font-family="Menlo,Consolas,monospace" font-size="17" font-weight="400" fill="#FFFFFF" text-anchor="middle">[1, 1024]</text>
+<path d="M1297 186h21" stroke="#132C3C" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m132C3C)"/>
+<rect x="1324" y="139" width="222" height="94" rx="9" fill="#132C3C" stroke="none" stroke-width="1.4" />
+<text x="1435" y="177" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="650" fill="#FFFFFF" text-anchor="middle">Token IDs</text>
+<text x="1435" y="209" font-family="Menlo,Consolas,monospace" font-size="17" font-weight="400" fill="#FFFFFF" text-anchor="middle">int64 [U]</text>
+<path d="M534 280V994" stroke="#CCDAE2" stroke-width="1.2" fill="none" stroke-linejoin="round" />
+<path d="M1066 280V994" stroke="#CCDAE2" stroke-width="1.2" fill="none" stroke-linejoin="round" />
+<rect x="54" y="281" width="5" height="26" rx="2" fill="#175790" stroke="none" stroke-width="1.4" />
+<text x="72" y="304" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="25" font-weight="650" fill="#132C3C" text-anchor="start">Features and projection</text>
+<text x="497" y="303" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="550" fill="#175790" text-anchor="end">frontend / audio</text>
+<rect x="574" y="281" width="5" height="26" rx="2" fill="#006B67" stroke="none" stroke-width="1.4" />
+<text x="592" y="304" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="25" font-weight="650" fill="#132C3C" text-anchor="start">24 encoder blocks</text>
+<text x="1026" y="303" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="550" fill="#006B67" text-anchor="end">encoder.layers.i</text>
+<rect x="1104" y="281" width="5" height="26" rx="2" fill="#704394" stroke="none" stroke-width="1.4" />
+<text x="1122" y="304" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="25" font-weight="650" fill="#132C3C" text-anchor="start">Autoregressive decoding</text>
+<text x="1546" y="303" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="550" fill="#704394" text-anchor="end">Loop</text>
+<g id="frontend.preemphasis"><title>frontend.preemphasis · Concat</title>
+<rect x="54" y="341" width="443" height="76" rx="9" fill="#EEF5FD" stroke="none" stroke-width="1.4" />
+<text x="72" y="371" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="650" fill="#175790" text-anchor="start">Framing and pre-emphasis</text>
+<text x="480" y="370" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="500" fill="#175790" text-anchor="end">F × 400</text>
+<text x="72" y="400" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#132C3C" text-anchor="start">16 kHz mono · 25 ms window · 10 ms hop</text>
+</g>
+<path d="M275 417V441" stroke="#175790" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m175790)"/>
+<g id="frontend.cmvn"><title>frontend.cmvn · Mul</title>
+<rect x="54" y="442" width="443" height="76" rx="9" fill="#EEF5FD" stroke="none" stroke-width="1.4" />
+<text x="72" y="472" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="650" fill="#175790" text-anchor="start">Power spectrum and log-mel features</text>
+<text x="480" y="471" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="500" fill="#175790" text-anchor="end">F × 80</text>
+<text x="72" y="501" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#132C3C" text-anchor="start">512-point real FFT → 80 mel filters → Norm</text>
+</g>
+<path d="M275 518V542" stroke="#175790" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m175790)"/>
+<g id="frontend.conv1"><title>frontend.conv1 · Reshape</title>
+<rect x="54" y="543" width="443" height="76" rx="9" fill="#EEF5FD" stroke="none" stroke-width="1.4" />
+<text x="72" y="573" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="650" fill="#175790" text-anchor="start">Convolution 1 + ReLU</text>
+<text x="480" y="572" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="500" fill="#175790" text-anchor="end">F/2 × 40 × 256</text>
+<text x="72" y="602" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#132C3C" text-anchor="start">3 × 3 kernel · stride 2 · per-window quantization</text>
+</g>
+<path d="M275 619V643" stroke="#175790" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m175790)"/>
+<g id="frontend.conv2"><title>frontend.conv2 · Reshape</title>
+<rect x="54" y="644" width="443" height="76" rx="9" fill="#EEF5FD" stroke="none" stroke-width="1.4" />
+<text x="72" y="674" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="650" fill="#175790" text-anchor="start">Convolution 2 + ReLU</text>
+<text x="480" y="673" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="500" fill="#175790" text-anchor="end">T × 20 × 256</text>
+<text x="72" y="703" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#132C3C" text-anchor="start">3 × 3 kernel · stride 2 · per-window quantization</text>
+</g>
+<path d="M275 720V744" stroke="#175790" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m175790)"/>
+<g id="frontend.out"><title>frontend.out · Gemm</title>
+<rect x="54" y="745" width="443" height="76" rx="9" fill="#EEF5FD" stroke="none" stroke-width="1.4" />
+<text x="72" y="775" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="650" fill="#175790" text-anchor="start">Flatten and project</text>
+<text x="480" y="774" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="500" fill="#175790" text-anchor="end">T × 880</text>
+<text x="72" y="804" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#132C3C" text-anchor="start">Channels first · 5,120 → 880</text>
+</g>
+<path d="M275 821V843" stroke="#175790" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m175790)"/>
+<text x="275" y="868" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="18" font-weight="650" fill="#006B67" text-anchor="middle">24 encoder blocks and normalization</text>
+<path d="M275 878V900" stroke="#175790" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m175790)"/>
+<g id="audio"><title>audio · Gemm</title>
+<rect x="54" y="901" width="443" height="76" rx="9" fill="#EEF5FD" stroke="none" stroke-width="1.4" />
+<text x="72" y="931" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="650" fill="#175790" text-anchor="start">Project groups of four frames</text>
+<text x="480" y="930" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="500" fill="#175790" text-anchor="end">A × 1024</text>
+<text x="72" y="960" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#132C3C" text-anchor="start">3,520 → 1,024 · one vector every 160 ms</text>
+</g>
+<text x="772" y="351" font-family="Menlo,Consolas,monospace" font-size="17" font-weight="500" fill="#006B67" text-anchor="middle">Input  [T, 880]</text>
+<path d="M772 360V382" stroke="#006B67" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m006B67)"/>
+<g id="encoder.layers.0.ff1.down"><title>encoder.layers.0.ff1.down · Gemm</title>
+<rect x="575" y="383" width="394" height="76" rx="9" fill="#EAF7F3" stroke="none" stroke-width="1.4" />
+<text x="593" y="413" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="650" fill="#006B67" text-anchor="start">Feed-forward network 1</text>
+<text x="952" y="412" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="500" fill="#006B67" text-anchor="end">FFN 1</text>
+<text x="593" y="442" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#132C3C" text-anchor="start">Norm → 880 → 3,072 → GELU → 880</text>
+</g>
+<path d="M772 459V482" stroke="#006B67" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m006B67)"/>
+<path d="M772 369H1006V493H784" stroke="#006B67" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m006B67)"/>
+<circle cx="772" cy="493" r="11" fill="white" stroke="#006B67" stroke-width="1.8"/>
+<path d="M767 493h10M772 488v10" stroke="#006B67" stroke-width="1.7" fill="none" stroke-linejoin="round" />
+<path d="M772 495V516" stroke="#006B67" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m006B67)"/>
+<g id="encoder.layers.0.attn.out"><title>encoder.layers.0.attn.out · Gemm</title>
+<rect x="575" y="517" width="394" height="76" rx="9" fill="#EAF7F3" stroke="none" stroke-width="1.4" />
+<text x="593" y="547" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="650" fill="#006B67" text-anchor="start">Block self-attention</text>
+<text x="952" y="546" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="500" fill="#006B67" text-anchor="end">8 × 110</text>
+<text x="593" y="576" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#132C3C" text-anchor="start">Rotary positions · current and past blocks</text>
+</g>
+<path d="M772 593V616" stroke="#006B67" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m006B67)"/>
+<path d="M772 503H1006V627H784" stroke="#006B67" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m006B67)"/>
+<circle cx="772" cy="627" r="11" fill="white" stroke="#006B67" stroke-width="1.8"/>
+<path d="M767 627h10M772 622v10" stroke="#006B67" stroke-width="1.7" fill="none" stroke-linejoin="round" />
+<path d="M772 629V650" stroke="#006B67" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m006B67)"/>
+<g id="encoder.layers.0.conv.depthwise"><title>encoder.layers.0.conv.depthwise · Conv</title>
+<rect x="575" y="651" width="394" height="76" rx="9" fill="#EAF7F3" stroke="none" stroke-width="1.4" />
+<text x="593" y="681" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="650" fill="#006B67" text-anchor="start">Gated convolution</text>
+<text x="952" y="680" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="500" fill="#006B67" text-anchor="end">K = 5</text>
+<text x="593" y="710" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#132C3C" text-anchor="start">GLU → Depthwise conv → Norm → GELU</text>
+</g>
+<path d="M772 727V750" stroke="#006B67" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m006B67)"/>
+<path d="M772 637H1006V761H784" stroke="#006B67" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m006B67)"/>
+<circle cx="772" cy="761" r="11" fill="white" stroke="#006B67" stroke-width="1.8"/>
+<path d="M767 761h10M772 756v10" stroke="#006B67" stroke-width="1.7" fill="none" stroke-linejoin="round" />
+<path d="M772 763V784" stroke="#006B67" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m006B67)"/>
+<g id="encoder.layers.0.ff2.down"><title>encoder.layers.0.ff2.down · Gemm</title>
+<rect x="575" y="785" width="394" height="76" rx="9" fill="#EAF7F3" stroke="none" stroke-width="1.4" />
+<text x="593" y="815" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="650" fill="#006B67" text-anchor="start">Feed-forward network 2</text>
+<text x="952" y="814" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="500" fill="#006B67" text-anchor="end">FFN 2</text>
+<text x="593" y="844" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#132C3C" text-anchor="start">Norm → 880 → 3,072 → GELU → 880</text>
+</g>
+<path d="M772 861V884" stroke="#006B67" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m006B67)"/>
+<path d="M772 771H1006V895H784" stroke="#006B67" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m006B67)"/>
+<circle cx="772" cy="895" r="11" fill="white" stroke="#006B67" stroke-width="1.8"/>
+<path d="M767 895h10M772 890v10" stroke="#006B67" stroke-width="1.7" fill="none" stroke-linejoin="round" />
+<path d="M772 906V922" stroke="#006B67" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m006B67)"/>
+<rect x="575" y="923" width="394" height="54" rx="9" fill="#EAF7F3" stroke="none" stroke-width="1.4" />
+<text x="772" y="958" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="19" font-weight="600" fill="#006B67" text-anchor="middle">Layer norm  [T, 880]</text>
+<g id="step.positioned"><title>step.positioned · Add</title>
+<rect x="1104" y="341" width="389" height="76" rx="9" fill="#F6F1FB" stroke="none" stroke-width="1.4" />
+<text x="1122" y="371" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="650" fill="#704394" text-anchor="start">Input + positional embedding</text>
+<text x="1476" y="370" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="500" fill="#704394" text-anchor="end">1024</text>
+<text x="1122" y="400" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#132C3C" text-anchor="start">Audio vector or previous token embedding</text>
+</g>
+<path d="M1298 417V467" stroke="#704394" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m704394)"/>
+<rect x="1104" y="442" width="389" height="304" rx="12" fill="none" stroke="#CCB7DD" stroke-width="1.4" />
+<rect x="1122" y="430" width="152" height="25" rx="9" fill="#FFFFFF" stroke="none" stroke-width="1.4" />
+<text x="1130" y="450" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="18" font-weight="650" fill="#704394" text-anchor="start">12 decoder blocks</text>
+<g id="step.decoder.layers.0.attn.scores"><title>step.decoder.layers.0.attn.scores · Div</title>
+<rect x="1118" y="468" width="361" height="76" rx="9" fill="#F6F1FB" stroke="none" stroke-width="1.4" />
+<text x="1136" y="498" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="650" fill="#704394" text-anchor="start">Causal self-attention</text>
+<text x="1462" y="497" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="500" fill="#704394" text-anchor="end">16 × 64</text>
+<text x="1136" y="527" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#132C3C" text-anchor="start">Norm → Q, K, V → Append → Attention</text>
+</g>
+<path d="M1298 544V558" stroke="#704394" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m704394)"/>
+<text x="1298" y="580" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="16" font-weight="500" fill="#506778" text-anchor="middle">K and V per layer  [P + 1, 16, 64]</text>
+<path d="M1298 590V613" stroke="#704394" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m704394)"/>
+<g id="step.decoder.layers.0.ff.down"><title>step.decoder.layers.0.ff.down · Gemm</title>
+<rect x="1118" y="614" width="361" height="76" rx="9" fill="#F6F1FB" stroke="none" stroke-width="1.4" />
+<text x="1136" y="644" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="650" fill="#704394" text-anchor="start">Feed-forward network</text>
+<text x="1136" y="673" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#132C3C" text-anchor="start">Norm → 1,024 → 4,096 → GELU → 1,024</text>
+</g>
+<text x="1298" y="724" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="16" font-weight="500" fill="#506778" text-anchor="middle">A residual path around each sublayer</text>
+<path d="M1298 746V778" stroke="#704394" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m704394)"/>
+<g id="head.decoder.tokens"><title>head.decoder.tokens · Gemm</title>
+<rect x="1104" y="779" width="389" height="76" rx="9" fill="#F6F1FB" stroke="none" stroke-width="1.4" />
+<text x="1122" y="809" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="650" fill="#704394" text-anchor="start">Tied output projection</text>
+<text x="1476" y="808" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="500" fill="#704394" text-anchor="end">64000</text>
+<text x="1122" y="838" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#132C3C" text-anchor="start">Norm → Quantize → Logits → ArgMax</text>
+</g>
+<path d="M1493 817H1534V379H1494" stroke="#704394" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m704394)" stroke-dasharray="6 5"/>
+<rect x="1513" y="542" width="41" height="129" rx="9" fill="#FFFFFF" stroke="none" stroke-width="1.4" />
+<text transform="translate(1538 607) rotate(-90)" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="16" font-weight="550" fill="#704394" text-anchor="middle">Token feedback</text>
+<path d="M1298 855V900" stroke="#704394" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m704394)"/>
+<g id="token_ids"><title>token_ids · Compress</title>
+<rect x="1104" y="901" width="389" height="76" rx="9" fill="#F6F1FB" stroke="none" stroke-width="1.4" />
+<text x="1122" y="931" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="650" fill="#704394" text-anchor="start">Emit visible tokens</text>
+<text x="1476" y="930" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="500" fill="#704394" text-anchor="end">[U]</text>
+<text x="1122" y="960" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#132C3C" text-anchor="start">Blank ID 64 ends the block without output.</text>
+</g>
+<path d="M54 1019H1546" stroke="#CCDAE2" stroke-width="1.4" fill="none" stroke-linejoin="round" />
+<text x="54" y="1058" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="18" font-weight="400" fill="#506778" text-anchor="start">S = samples, F = padded frames, T = F / 4, A = T / 4, P = cached steps, U = output tokens.</text>
+<text x="54" y="1091" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#506778" text-anchor="start">Outside the graph, the application segments long recordings and converts token IDs to text.</text>
+<circle cx="1260" cy="1053" r="11" fill="white" stroke="#006B67" stroke-width="1.8"/>
+<path d="M1255 1053h10M1260 1048v10" stroke="#006B67" stroke-width="1.7" fill="none" stroke-linejoin="round" />
+<text x="1280" y="1059" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#506778" text-anchor="start">Residual</text>
+<path d="M1390 1053h38" stroke="#704394" stroke-width="1.9" fill="none" stroke-linejoin="round" marker-end="url(#m704394)" stroke-dasharray="6 5"/>
+<text x="1441" y="1059" font-family="Avenir Next,Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" fill="#506778" text-anchor="start">Feedback</text>
+</svg>

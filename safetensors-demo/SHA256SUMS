@@ -1,0 +1,3 @@
+c58342644e9accc2967060d3ca1ff219ec5457af3a8e127d2fdcc439984ed3c7  weights/model.safetensors
+721906476e7ad4edb6dca88858532ca30584e3f3eb253fd45d34b39b149ceb0a  weights/config.json
+062e826bc8a73bc76ee98c067d93b92b7296f7f2bed3d721622071cd6d507ee4  weights/vocab.json
