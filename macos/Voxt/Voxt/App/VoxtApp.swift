@@ -114,6 +114,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
             workspace.addObserver(self, selector: #selector(interrupt), name: name, object: nil)
         }
+        workspace.addObserver(self, selector: #selector(refreshFn),
+                              name: NSWorkspace.didWakeNotification, object: nil)
         workspace.addObserver(self, selector: #selector(frontmostChanged(_:)),
                               name: NSWorkspace.didActivateApplicationNotification, object: nil)
         DistributedNotificationCenter.default().addObserver(
@@ -133,6 +135,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         openSettings()
         return false
     }
+
+    @objc private func refreshFn() { hotkeyManager.refreshFnConnection() }
+
+    func applicationDidBecomeActive(_ notification: Notification) { refreshFn() }
 
     private func setupHotkey() {
         hotkeyManager.onKeyDown = { [weak self] in
@@ -167,7 +173,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .authorizing: title = "Waiting for Microphone Access"
         case .finishing: title = "Saving Dictation…"
         }
-        let keyTitle = hotkeyManager.registered ? shortcut : (HotkeyPreference.load().fnOnly ? "Fn needs access" : "Shortcut unavailable")
+        hotkeyManager.refreshFnConnection()
+        let keyTitle = hotkeyManager.registered ? shortcut : (HotkeyPreference.load().fnOnly ? "Fn disconnected" : "Shortcut unavailable")
         add("\(title)    \(keyTitle)",
             #selector(toggle), enabled: phase == .idle || phase == .recording)
         if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized || !AXIsProcessTrusted() {
@@ -234,32 +241,38 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             transcriber = recorder
             phase = .recording
             let preferred = UserDefaults.standard.integer(forKey: AppPreferenceKey.selectedInputDeviceID)
-            try recorder.startRecording(device: AudioDeviceID(clamping: preferred), level: { [weak self] level, seconds in
+            hideTask?.cancel()
+            overlayState.reset()
+            showOverlay()
+            statusItem?.button?.contentTintColor = .systemRed
+            var receivedFrame = false
+            recorder.startRecording(device: AudioDeviceID(clamping: preferred), level: { [weak self] level, seconds in
                 guard let self, self.phase == .recording, self.transcriber?.draft.id == draft.id else { return }
+                if !self.overlayState.isRecording {
+                    self.overlayState.isRecording = true
+                    self.overlayState.message = ""
+                    self.statusItem?.button?.toolTip = "Dictating"
+                    if !receivedFrame && self.sounds { self.interactionSoundPlayer.playStart() }
+                    receivedFrame = true
+                }
                 self.overlayState.audioLevel = level
                 self.overlayState.seconds = seconds
             }, preview: { [weak self] text in
                 guard let self, self.transcriber?.draft.id == draft.id else { return }
                 self.overlayState.transcribedText = String(text.suffix(48))
-            }, interrupted: { [weak self] in
+            }, connecting: { [weak self] in
+                guard let self, self.phase == .recording, self.transcriber?.draft.id == draft.id else { return }
+                self.overlayState.isRecording = false
+                self.overlayState.message = receivedFrame ? "Reconnecting microphone…" : "Connecting microphone…"
+                self.statusItem?.button?.toolTip = self.overlayState.message
+            }, interrupted: { [weak self] startFailed in
                 guard let self, self.transcriber?.draft.id == draft.id else { return }
-                self.stop(interrupted: true)
+                self.stop(interrupted: true, startFailed: startFailed)
             })
-            hideTask?.cancel()
-            overlayState.reset()
-            overlayState.isRecording = true
-            showOverlay()
-            statusItem?.button?.contentTintColor = .systemRed
-            statusItem?.button?.toolTip = "Dictating"
-            if sounds { interactionSoundPlayer.playStart() }
         } catch {
-            if transcriber != nil {
-                stop(interrupted: true, startFailed: true)
-            } else {
-                phase = .idle
-                destination = nil
-                notice("Could not save audio. Check disk space.")
-            }
+            phase = .idle
+            destination = nil
+            notice("Could not save audio. Check disk space.")
         }
     }
 
@@ -273,6 +286,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard phase == .recording, let recorder = transcriber else { return }
         phase = .finishing
         overlayState.isRecording = false
+        overlayState.message = ""
         overlayState.isProcessing = true
         statusItem?.button?.contentTintColor = nil
         statusItem?.button?.toolTip = "Voxt Local"
@@ -299,6 +313,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.notice("Recovery pending. Retry from the menu bar.")
             } else if startFailed {
                 self.notice("Check the selected microphone")
+            } else if !stopped && result.duration == 0 {
+                self.notice("Microphone connection canceled")
             } else if result.text.isEmpty {
                 self.notice(stopped ? "Recording stopped. No speech detected." : "No speech detected")
             } else if stopped {

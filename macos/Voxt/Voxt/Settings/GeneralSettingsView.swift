@@ -3,8 +3,13 @@ import CoreAudio
 import AVFoundation
 import ApplicationServices
 import AppKit
+import Carbon
+import Combine
 
 struct GeneralSettingsView: View {
+    @EnvironmentObject private var manager: HotkeyManager
+    @State private var secureInput = IsSecureEventInputEnabled()
+    private let statusRefresh = Timer.publish(every: 2, tolerance: 0.5, on: .main, in: .common).autoconnect()
     @AppStorage(AppPreferenceKey.selectedInputDeviceID) private var selectedInputDeviceIDRaw = 0
     @AppStorage(AppPreferenceKey.interactionSoundsEnabled) private var interactionSoundsEnabled = false
     @AppStorage(AppPreferenceKey.overlayPosition) private var overlayPositionRaw = OverlayPosition.bottom.rawValue
@@ -59,8 +64,31 @@ struct GeneralSettingsView: View {
                             }
                         }
                     }
-                    Text("Fn and automatic text insertion need Accessibility access. You can also start from the menu bar and paste with ⌘V. Voxt records only during dictation.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    if HotkeyPreference.load().fnOnly {
+                        HStack {
+                            Text("Fn Shortcut").foregroundStyle(.secondary)
+                            Spacer()
+                            if !accessibility {
+                                Text("Waiting for access").foregroundStyle(.secondary)
+                            } else if !manager.fnConnected {
+                                Button("Reconnect Fn") { manager.register() }
+                            } else if let time = manager.lastFnTrigger {
+                                Text("Fn pressed · \(time.formatted(date: .omitted, time: .standard))")
+                            } else {
+                                Label("Connected", systemImage: "checkmark.circle")
+                            }
+                        }
+                    }
+                    if !accessibility {
+                        Text("Fn and text insertion need Accessibility access. If access is on but Voxt is still waiting, remove the old entry and add Voxt Local from your Applications folder again.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if secureInput && HotkeyPreference.load().fnOnly {
+                        Label("Secure keyboard input may block Fn. Leave the password field and try a regular text field.", systemImage: "lock")
+                            .font(.caption).foregroundStyle(.orange)
+                    } else {
+                        Text("Start dictation with your shortcut or the menu bar. Voxt records only during dictation.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
@@ -176,6 +204,10 @@ struct GeneralSettingsView: View {
             refreshPermissions()
             refreshInputDevices()
         }
+        .onReceive(statusRefresh) { _ in
+            if NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeKey }) { refreshPermissions() }
+        }
+        .onChange(of: manager.registered) { refreshPermissions() }
         .onChange(of: showInDock) { _, newValue in
             AppBehaviorController.applyDockVisibility(showInDock: newValue)
         }
@@ -191,6 +223,7 @@ struct GeneralSettingsView: View {
     private func refreshPermissions() {
         mic = AVCaptureDevice.authorizationStatus(for: .audio)
         accessibility = AXIsProcessTrusted()
+        secureInput = IsSecureEventInputEnabled()
     }
 
     private func openPrivacy(_ pane: String) {

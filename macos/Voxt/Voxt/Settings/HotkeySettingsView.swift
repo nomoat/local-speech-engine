@@ -78,7 +78,7 @@ struct HotkeySettingsView: View {
                         Text("Press a key combination or Esc to cancel.")
                             .font(.caption).foregroundStyle(.secondary)
                     } else if !manager.registered && currentHotkey.fnOnly {
-                        Text("Allow Accessibility access in General to use Fn on its own.")
+                        Text("Fn is disconnected. Check permissions in General.")
                             .font(.callout).foregroundStyle(.orange)
                     } else if !manager.registered {
                         Text("That shortcut is taken. Choose another or start dictation from the menu bar.")

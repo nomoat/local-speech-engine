@@ -14,6 +14,15 @@ if [[ -e "$destination" || -L "$destination" ]]; then
         echo 'A different app or link is already at the destination. Leaving it untouched.' >&2
         exit 1
     fi
+    # Test the actual previous designated requirement, not just the bundle ID.
+    # A signing migration is explicit and may require one new consent.
+    if ! macos/Voxt/check-update.sh "$destination" "$source_app"; then
+        if [[ "${1:-}" != --change-signing-identity ]]; then
+            echo 'Update stopped. Use --change-signing-identity only for an intentional migration.' >&2
+            exit 1
+        fi
+        echo 'Migrating signing identity. Confirm access for the new build in System Settings.' >&2
+    fi
     if pgrep -x "Voxt Local" > /dev/null; then
         echo 'Quit Voxt Local from its menu before replacing it.' >&2
         exit 1

@@ -7,6 +7,7 @@ app="$out/Voxt Local.app"
 helper="$app/Contents/Helpers/asr-engine"
 [[ -x "$helper" ]] || { echo 'Build first with macos/Voxt/build.sh' >&2; exit 1; }
 codesign --verify --deep --strict "$app"
+"$v/Tests/signing.sh"
 VOXT_CHECK_NETWORK=1 "$app/Contents/MacOS/Voxt Local"
 VOXT_CHECK_NETWORK=1 "$helper"
 for sample in assets/samples/public_0*.pcm; do

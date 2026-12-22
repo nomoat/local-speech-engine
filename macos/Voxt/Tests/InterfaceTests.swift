@@ -55,6 +55,7 @@ struct InterfaceTests {
         up()
         down()
         down()
+        receive(.flagsChanged, 179, .maskSecondaryFn)
         receive(.keyDown, 179, .maskSecondaryFn)
         receive(.keyUp, 179, .maskSecondaryFn)
         up()
@@ -146,6 +147,7 @@ struct InterfaceTests {
         }
         defer { manager.stop() }
         try testFn(manager: manager)
+        precondition(manager.lastFnTrigger != nil)
         precondition(events == [true, true], "two plain Fn taps must produce exactly two toggles")
         events.removeAll()
         manager.register(.init(keyCode: UInt16(kVK_Space), modifiers: [.control, .option]))

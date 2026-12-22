@@ -14,6 +14,7 @@ struct FnGesture {
 
     mutating func flagsChanged(key: UInt16, flags: CGEventFlags,
                                trigger: HotkeyPreference.TriggerMode) -> Action {
+        if key == Self.globe { return .none }
         guard key == UInt16(kVK_Function) else {
             if down { eligible = false }
             return .none

@@ -7,15 +7,37 @@ PROJECT=$ROOT/macos/Voxt
 OUT=$ROOT/build.voxt
 APP="$OUT/Voxt Local.app"
 mkdir -p "$OUT"
+# An ad-hoc signature identifies a particular binary, so every rebuild can
+# invalidate Accessibility approval. Use one local development identity for
+# both executables. Never auto-select a distribution certificate.
+identity=${VOXT_SIGNING_IDENTITY:-}
+if [[ -z "$identity" ]]; then
+    candidates=$(security find-identity -v -p codesigning | awk '/"Apple Development:/ {print $2}')
+    case $(printf '%s\n' "$candidates" | awk 'NF {n++} END {print n+0}') in
+        1) identity=$candidates ;;
+        0)
+            echo 'No Apple Development certificate. Ad-hoc builds may need new permissions after updates.' >&2
+            identity=- ;;
+        *)
+            echo 'Multiple Apple Development certificates. Select one with VOXT_SIGNING_IDENTITY.' >&2
+            exit 1 ;;
+    esac
+fi
 ./tools/bootstrap_assets.sh --offline
-xcodebuild -quiet -project "$PROJECT/Voxt.xcodeproj" -scheme Voxt -configuration Release \
-    -destination 'platform=macOS,arch=arm64' -derivedDataPath "$OUT/DerivedData" \
-    -disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
-
 stage=$(mktemp -d "$OUT/stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
+# Xcode may register the unsigned product as another application. Build it
+# under the temporary stage, separate from the complete signed bundle.
+xcodebuild -quiet -project "$PROJECT/Voxt.xcodeproj" -scheme Voxt -configuration Release \
+    -destination 'platform=macOS,arch=arm64' -derivedDataPath "$OUT/DerivedData" \
+    -disableAutomaticPackageResolution CONFIGURATION_BUILD_DIR="$stage/Products" \
+    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+product="$stage/Products/Voxt Local.app"
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+if [[ -x "$lsregister" ]]; then "$lsregister" -u "$product" >/dev/null 2>&1 || true; fi
 bundle="$stage/Voxt Local.app"
-ditto "$OUT/DerivedData/Build/Products/Release/Voxt Local.app" "$bundle"
+ditto "$product" "$bundle"
 resources="$bundle/Contents/Resources"
 helper="$bundle/Contents/Helpers/asr-engine"
 mkdir -p "$resources/cpu" "$bundle/Contents/Helpers"
@@ -41,10 +63,15 @@ xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -c "$PROJECT/Voxt/Support/
         -framework Accelerate -Wl,-sectcreate,__TEXT,__asrvocab,vocab.bin \
         src/*.cpp "$stage/NetworkPolicy.o" -o "$helper"
 )
-codesign --force --sign - --timestamp=none --options runtime "$helper"
-codesign --force --sign - --timestamp=none --options runtime \
+codesign --force --sign "$identity" --timestamp=none --options runtime \
+    --identifier com.nomoat.VoxtLocal.asr-engine "$helper"
+codesign --force --sign "$identity" --timestamp=none --options runtime \
     --entitlements "$PROJECT/Voxt/Voxt.entitlements" "$bundle"
 codesign --verify --deep --strict "$bundle"
+if [[ "$identity" != "-" ]]; then
+    codesign --verify --strict -R='identifier "com.nomoat.VoxtLocal" and anchor apple generic' "$bundle"
+    echo 'Verified Apple-signed development identity.'
+fi
 VOXT_CHECK_NETWORK=1 "$bundle/Contents/MacOS/Voxt Local"
 VOXT_CHECK_NETWORK=1 "$helper"
 "$helper" assets/samples/public_01.pcm | cmp - <(python3 -c 'import json, sys; print(json.load(sys.stdin))' < assets/samples/public_01.expected.json)

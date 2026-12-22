@@ -1,7 +1,6 @@
 import AppKit
 import Carbon
 import Combine
-
 import ApplicationServices
 
 /// Keep Voxt's session event tap for standalone Fn. Ordinary combinations
@@ -11,6 +10,8 @@ final class HotkeyManager: ObservableObject {
     var onKeyDown: (() -> Void)?
     var onKeyUp: (() -> Void)?
     @Published private(set) var registered = false
+    @Published private(set) var lastFnTrigger: Date?
+    private var watchingFn = false
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var gesture = FnGesture()
@@ -27,6 +28,7 @@ final class HotkeyManager: ObservableObject {
         guard HotkeyPreference.isSupported(shortcut) else { return }
         trigger = HotkeyPreference.loadTriggerMode()
         if shortcut.fnOnly {
+            watchingFn = true
             installFnTap()
             return
         }
@@ -68,6 +70,21 @@ final class HotkeyManager: ObservableObject {
         if down { onKeyDown?() } else { onKeyUp?() }
     }
 
+    var fnConnected: Bool {
+        guard watchingFn, registered, let tap = eventTap else { return false }
+        return CFMachPortIsValid(tap) && CGEvent.tapIsEnabled(tap: tap)
+    }
+
+    /// A disabled or invalidated tap is different from a denied permission.
+    /// Never request new privacy permissions automatically.
+    func refreshFnConnection() {
+        guard watchingFn else { return }
+        let trusted = AXIsProcessTrusted()
+        if trusted && !fnConnected || !trusted && eventTap != nil {
+            register()
+        }
+    }
+
     private func installFnTap() {
         if AXIsProcessTrusted() {
             let mask: CGEventMask = (1 << CGEventType.flagsChanged.rawValue)
@@ -95,7 +112,7 @@ final class HotkeyManager: ObservableObject {
         permissionCheck = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
                 guard let self else { timer.invalidate(); return }
-                if AXIsProcessTrusted() { self.register() }
+                self.refreshFnConnection()
             }
         }
         permissionCheck?.tolerance = 1
@@ -113,9 +130,14 @@ final class HotkeyManager: ObservableObject {
         } else if gesture.down {
             // Read only whether the Fn gesture became a chord. Ignore Globe's
             // companion key events. No key data leaves this callback.
-            let keyboard = type == .keyDown || type == .keyUp
-            let code = keyboard ? UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode)) : nil
-            gesture.otherKey(code)
+            if type == .keyDown || type == .keyUp {
+                gesture.otherKey(UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode)))
+            } else if type.rawValue == NSEvent.EventType.systemDefined.rawValue,
+                      NSEvent(cgEvent: event)?.subtype.rawValue == 8 {
+                // Media keys (NX_SUBTYPE_AUX_CONTROL_BUTTONS) count as chords.
+                // Unrelated system notifications must not cancel a plain Fn.
+                gesture.otherKey(nil)
+            }
         }
     }
 
@@ -135,13 +157,18 @@ final class HotkeyManager: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: item)
         case .toggle, .start:
             // Never do UI, disk or microphone work inside an event tap.
-            DispatchQueue.main.async { [weak self] in self?.onKeyDown?() }
+            DispatchQueue.main.async { [weak self] in
+                self?.lastFnTrigger = Date()
+                self?.onKeyDown?()
+            }
         case .stop:
             DispatchQueue.main.async { [weak self] in self?.onKeyUp?() }
         }
     }
 
     func unregister() {
+        watchingFn = false
+        lastFnTrigger = nil
         permissionCheck?.invalidate()
         permissionCheck = nil
         holdTimer?.cancel()

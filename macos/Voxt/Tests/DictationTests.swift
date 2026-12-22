@@ -18,6 +18,19 @@ final class CountingEngine: SegmentRecognizing {
     func recognize(_ pcm: URL) throws -> String { calls += 1; return try engine.recognize(pcm) }
 }
 
+/// Drive the same recording lifecycle without asking for microphone access.
+final class TestInput: MicrophoneInput {
+    var receive: (@Sendable (AVAudioPCMBuffer) -> Void)?
+    var ready: ((Bool) -> Void)?
+    var stopped = false
+    func start(device: AudioDeviceID, receive: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
+               ready: @escaping (Bool) -> Void) {
+        self.receive = receive
+        self.ready = ready
+    }
+    func stop() { stopped = true }
+}
+
 @main
 struct DictationTests {
     static let manager = FileManager.default
@@ -134,15 +147,190 @@ struct DictationTests {
         print("PASS  stereo hardware buffers at 16, 44.1 and 48 kHz converted to mono 16 kHz")
     }
 
+    /// Use the actual AVAudioInputNode tap, but set offline mode *before*
+    /// accessing any nodes, so this test cannot open an audio device.
+    @MainActor
+    static func offlineInput(in home: URL) async throws {
+        let audioEngine = AVAudioEngine()
+        let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+        let frames: AVAudioFrameCount = 160 // 10 ms
+        try audioEngine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: frames)
+        try check(audioEngine.isInManualRenderingMode, "manual audio rendering")
+        let node = audioEngine.inputNode
+        let pcm = try audio(1)
+        let samples = pcm.withUnsafeBytes { $0.bindMemory(to: Int16.self).map { Float($0) / 32_768 } }
+        let source = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+        let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+        var offset = 0
+        let connected = node.setManualRenderingInputPCMFormat(format) { requested in
+            guard requested <= frames else { return nil }
+            source.frameLength = requested
+            for i in 0..<Int(requested) {
+                source.floatChannelData![0][i] = offset < samples.count ? samples[offset] : 0
+                offset += 1
+            }
+            return source.audioBufferList
+        }
+        try check(connected, "public sample input")
+        if #available(macOS 27, *) {
+            try audioEngine.connectNode(node, to: audioEngine.mainMixerNode, format: format)
+        } else {
+            audioEngine.connect(node, to: audioEngine.mainMixerNode, format: format)
+        }
+        let input = TestInput()
+        let draft = try DictationDraft.start(in: home)
+        let recorder = LocalTranscriber(draft: draft, recognizer: engine) { input }
+        var interrupted = false
+        var seconds = 0
+        recorder.startRecording(device: 0, level: { _, time in seconds = time }, preview: { _ in },
+                                connecting: {}, interrupted: { _ in interrupted = true })
+        guard let receive = input.receive else { throw CheckFailed(description: "missing receiver") }
+        if #available(macOS 27, *) {
+            try node.installAudioTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+                receive(AVAudioPCMBuffer(copying: buffer))
+            }
+        } else {
+            node.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in receive(buffer) }
+        }
+        defer {
+            node.removeTap(onBus: 0)
+            audioEngine.stop()
+        }
+        audioEngine.prepare()
+        try audioEngine.start()
+        input.ready?(true)
+        for tick in 0..<500 {
+            if tick == 9 {
+                NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: audioEngine)
+            }
+            try check(try audioEngine.renderOffline(frames, to: output) == .success, "render public sample")
+            if tick.isMultiple(of: 4) { try await Task.sleep(nanoseconds: 3_000_000) }
+        }
+        for _ in 0..<100 where seconds < 5 { try await Task.sleep(nanoseconds: 5_000_000) }
+        try check(audioEngine.isRunning && seconds == 5 && !interrupted && !input.stopped,
+                  "audio continued after startup notification")
+        let (result, failed): (Transcript?, Bool) = await withCheckedContinuation { continuation in
+            recorder.stopRecording { continuation.resume(returning: ($0, $1)) }
+        }
+        try check(!failed && result?.text == expected(1) && result?.missing == 0, "rendered transcript")
+        print("PASS  AVAudioEngine offline input tap, configuration change at 90 ms, 5 s and exact public transcript")
+    }
+
+    @MainActor
+    static func bluetooth(in home: URL) async throws {
+        var inputs = [TestInput]()
+        var failed: Bool?
+        var levels = 0
+        func makeRecorder(_ name: String) throws -> LocalTranscriber {
+            inputs.removeAll()
+            failed = nil
+            levels = 0
+            let draft = try DictationDraft.start(in: home.appendingPathComponent(name))
+            let recorder = LocalTranscriber(draft: draft, recognizer: engine) {
+                let source = TestInput()
+                inputs.append(source)
+                return source
+            }
+            recorder.startRecording(device: 0, level: { _, _ in levels += 1 }, preview: { _ in },
+                                    connecting: {}, interrupted: { failed = $0 })
+            return recorder
+        }
+        func stop(_ recorder: LocalTranscriber) async throws -> Transcript {
+            let pair: (Transcript?, Bool) = await withCheckedContinuation { continuation in
+                recorder.stopRecording { continuation.resume(returning: ($0, $1)) }
+            }
+            guard let result = pair.0, !pair.1 else { throw CheckFailed(description: "stream did not finish") }
+            return result
+        }
+        let pcm = try audio(1)
+        let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
+                                   channels: 1, interleaved: false)!
+        func buffer(_ range: Range<Int>) -> AVAudioPCMBuffer {
+            let result = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(range.count / 2))!
+            result.frameLength = result.frameCapacity
+            _ = pcm.copyBytes(to: UnsafeMutableRawBufferPointer(start: result.int16ChannelData![0],
+                                                                count: range.count), from: range)
+            return result
+        }
+        let first = buffer(0..<16_000)
+        let last = buffer(16_000..<pcm.count)
+        let recorder = try makeRecorder("route")
+        inputs[0].ready?(true)
+        try await Task.sleep(nanoseconds: 90_000_000)
+        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: nil)
+        recorder.checkInput()
+        inputs[0].receive?(first)
+        for _ in 0..<100 where levels == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+        try check(failed == nil && levels > 0 && inputs.count == 1 && !inputs[0].stopped, "90 ms route change")
+        recorder.checkInput(at: .infinity) // real callback stall
+        try check(inputs[0].stopped && failed == nil, "stall causes reconnect")
+        inputs[0].receive?(first) // retired callback while waiting to reconnect
+        recorder.checkInput(at: .infinity)
+        try check(inputs.count == 2, "replacement input")
+        inputs[0].ready?(false)
+        inputs[0].receive?(first)
+        inputs[1].ready?(true)
+        inputs[1].receive?(last)
+        let full = try await stop(recorder)
+        let files = try manager.contentsOfDirectory(at: recorder.draft.directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "pcm" }.sorted { $0.path < $1.path }
+        let recorded = try files.map { try Data(contentsOf: $0) }.reduce(Data(), +)
+        try check(recorded == pcm, "reconnected audio byte equality")
+        try check(failed == nil && full.text == expected(1) && full.missing == 0, "one complete transcript")
+        recorder.checkInput(at: .infinity)
+        try check(inputs.count == 2 && inputs[1].stopped, "no restart after stop")
+
+        let switching = try makeRecorder("formats")
+        inputs[0].ready?(true)
+        for rate in [48_000.0, 16_000.0, 44_100.0] {
+            let audioFormat = AVAudioFormat(standardFormatWithSampleRate: rate, channels: rate == 16_000 ? 1 : 2)!
+            let silence = AVAudioPCMBuffer(pcmFormat: audioFormat, frameCapacity: AVAudioFrameCount(rate))!
+            silence.frameLength = silence.frameCapacity
+            for ch in 0..<Int(audioFormat.channelCount) {
+                silence.floatChannelData![ch].initialize(repeating: 0, count: Int(silence.frameLength))
+            }
+            inputs[0].receive?(silence)
+        }
+        let quiet = try await stop(switching)
+        try check(failed == nil && abs(quiet.duration - 3.0) < 0.01, "live rate and channel change")
+
+        let earlyStop = try makeRecorder("cancel")
+        let empty = try await stop(earlyStop)
+        inputs[0].ready?(false)
+        inputs[0].receive?(first)
+        earlyStop.checkInput(at: .infinity)
+        try check(failed == nil && empty.duration == 0 && inputs.count == 1 && inputs[0].stopped,
+                  "stop while Bluetooth is opening")
+
+        let unavailable = try makeRecorder("unavailable")
+        for i in 0..<4 {
+            try check(inputs.count == i + 1, "bounded retry count")
+            inputs[i].ready?(false)
+            if i < 3 { unavailable.checkInput(at: .infinity) }
+        }
+        try check(failed == true && inputs.allSatisfy { $0.stopped }, "failed mic startup")
+        _ = try await stop(unavailable)
+        let lost = try makeRecorder("lost")
+        inputs[0].ready?(true)
+        inputs[0].receive?(first)
+        for _ in 0..<100 where levels == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+        for _ in 0..<7 { lost.checkInput(at: .infinity) }
+        try check(failed == false && inputs.count == 4, "loss after speech preserves partial draft")
+        let partial = try await stop(lost)
+        try check(partial.duration == 0.5 && partial.missing == 0, "partial result collected")
+        print("PASS  Bluetooth startup +90 ms, stalls, late callbacks, format changes, cancel and bounded retries")
+    }
+
     @MainActor
     static func longRecording(in home: URL) async throws {
         let draft = try DictationDraft.start(in: home)
         let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: false)!
         var failed = false
         var previews = 0
-        let stream = try RecordingStream(input: format, draft: draft, engine: engine,
+        let stream = RecordingStream(draft: draft, engine: engine,
                                          level: { _, _ in }, preview: { _ in previews += 1 },
                                          failure: { failed = true })
+        let receive = stream.receiver()
         var input = Data()
         var wanted = ""
         for _ in 0..<10 {
@@ -159,7 +347,7 @@ struct DictationTests {
             buffer.frameLength = buffer.frameCapacity
             _ = input.copyBytes(to: UnsafeMutableRawBufferPointer(start: buffer.int16ChannelData![0], count: count),
                                 from: offset..<(offset + count))
-            stream.accept(buffer)
+            receive(buffer)
             offset += count
         }
         let (collected, interrupted): (Transcript?, Bool) = await withCheckedContinuation { continuation in
@@ -186,6 +374,8 @@ struct DictationTests {
             }
             let root = manager.temporaryDirectory.appendingPathComponent("VoxtTests-\(UUID().uuidString)")
             defer { try? manager.removeItem(at: root) }
+            try await offlineInput(in: root.appendingPathComponent("manual"))
+            try await bluetooth(in: root.appendingPathComponent("bluetooth"))
             try checkConversion()
             try segmentation(in: root.appendingPathComponent("segments"))
             try recovery(in: root.appendingPathComponent("recovery"))
