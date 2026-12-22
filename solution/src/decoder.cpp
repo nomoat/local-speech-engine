@@ -1,8 +1,13 @@
 #include "streaming.h"
 
 #include <Accelerate/Accelerate.h>
+#ifdef VOICEASR_STATIC_VOCAB
+extern "C" const unsigned char voiceasr_vocab[];
+extern "C" const size_t voiceasr_vocab_size;
+#else
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
+#endif
 
 #include <algorithm>
 #include <stdexcept>
@@ -14,9 +19,14 @@ namespace {
 // A BPE piece can end halfway through a UTF-8 character. Keep its exact bytes
 // until after concatenation. The build embeds the model vocabulary as data.
 std::vector<std::string_view> readVocabulary() {
+#ifdef VOICEASR_STATIC_VOCAB
+    const auto* p = voiceasr_vocab;
+    const auto length = voiceasr_vocab_size;
+#else
     unsigned long length = 0;
     auto* p = getsectiondata(&_mh_execute_header, "__TEXT", "__asrvocab", &length);
     if (!p) throw std::runtime_error("missing vocabulary section");
+#endif
     auto* end = p + length;
     std::vector<std::string_view> pieces(kVocab);
     for (auto& text : pieces) {
@@ -62,6 +72,7 @@ public:
           cache(new float[m.decoder.size() * 2 * capacity * kHidden]), logits(kVocab), score(capacity) {}
 
     void reset() { position = 0; }
+    int remaining() const { return capacity - position; }
 
     int step(const float* embedding, bool predict = true) {
         if (position >= capacity) throw std::runtime_error("decoder context exhausted");
@@ -158,6 +169,17 @@ const std::string& Stream::push(Samples input) {
     return s.text;
 }
 
+bool Stream::needsBoundary() const {
+    return impl->decoder.remaining() < 7 * 4 * (1 + kMaxPieces);
+}
+
+void Stream::reset() {
+    impl->pending.clear();
+    impl->text.clear();
+    impl->acoustic.reset();
+    impl->decoder.reset();
+}
+
 std::string Stream::finish() {
     auto& s = *impl;
     // Six zero-padded groups release delayed tokens. There are always fewer
@@ -168,11 +190,9 @@ std::string Stream::finish() {
             s.accept(Samples(s.pending).subspan(offset), 16, i != 5);
         }
     }
-    s.pending.clear();
-    s.acoustic.reset();
-    s.decoder.reset();
     std::string result;
     result.swap(s.text);
+    reset();
     return result;
 }
 

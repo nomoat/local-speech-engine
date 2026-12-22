@@ -1,4 +1,5 @@
 #include "streaming.h"
+#include "text.h"
 
 #include <mach-o/dyld.h>
 #include <cstdlib>
@@ -47,44 +48,6 @@ std::vector<int16_t> readPCM(const fs::path& file) {
     return audio;
 }
 
-// A partial token at a segment boundary must not produce malformed stdout.
-std::string oneLine(std::string_view s) {
-    std::string out;
-    for (size_t i = 0; i < s.size();) {
-        unsigned char a = s[i];
-        if (a < 128) {
-            if (a >= 32 && a != 127)
-                out += s[i];
-            else if (!out.empty() && out.back() != ' ')
-                out += ' ';
-            ++i;
-            continue;
-        }
-        if (a < 0xc2 || a > 0xf4) {
-            ++i;
-            continue;
-        }
-        size_t width = a < 0xe0 ? 2 : a < 0xf0 ? 3 : 4;
-        bool valid = i + width <= s.size();
-        for (size_t j = 1; valid && j < width; ++j) valid = (s[i + j] & 0xc0) == 0x80;
-        if (valid) {
-            // Reject overlong sequences, surrogates and code points above U+10FFFF.
-            unsigned char b = s[i + 1];
-            valid = !(a == 0xe0 && b < 0xa0) && !(a == 0xed && b >= 0xa0) &&
-                    !(a == 0xf0 && b < 0x90) && !(a == 0xf4 && b >= 0x90);
-        }
-        if (valid) {
-            auto ch = s.substr(i, width);
-            if (ch == "\u0085" || ch == "\u2028" || ch == "\u2029")
-                out += ' ';
-            else
-                out.append(ch);
-        }
-        i += valid ? width : 1;
-    }
-    return out;
-}
-
 // Private, anonymous pipes. A little-endian byte count precedes each PCM
 // request and UTF-8 reply. An empty request drains just the current tail.
 void runStream(const asr::Model& model) {
@@ -101,7 +64,7 @@ void runStream(const asr::Model& model) {
         audio.resize(bytes / 2);
         if (bytes && !std::cin.read(reinterpret_cast<char*>(audio.data()), bytes))
             throw std::runtime_error("truncated PCM block");
-        auto response = bytes ? oneLine(stream.push(audio)) : oneLine(stream.finish());
+        auto response = bytes ? asr::oneLine(stream.push(audio)) : asr::oneLine(stream.finish());
         uint32_t size = uint32_t(response.size());
         std::cout.write(reinterpret_cast<const char*>(&size), sizeof(size));
         std::cout.write(response.data(), size).flush();
@@ -125,7 +88,7 @@ int main(int argc, char** argv) {
         }
         auto samples = readPCM(argv[1]);
         asr::Model model(modelDirectory());
-        std::cout << oneLine(asr::transcribe(model, samples)) << '\n';
+        std::cout << asr::oneLine(asr::transcribe(model, samples)) << '\n';
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "asr-engine: " << e.what() << '\n';

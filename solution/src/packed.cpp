@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "dot_product.h"
 
 #include <Accelerate/Accelerate.h>
 #include <arm_neon.h>
@@ -25,7 +26,9 @@ void PackedLinear::embedding(int token, float* dst) const {
 
 // One signed 8-bit activation vector times a 4-bit matrix. Both input and
 // output zero-point corrections are constant over the inner products.
-void PackedLinear::vector(const float* x, float* y, bool residual) const {
+template <typename Dot>
+static void packedVector(const PackedLinear& layer, const float* x, float* y, bool residual) {
+    const auto& [in, out, bias, sums, tiles, inputScale] = layer;
     assert(in % 16 == 0 && in <= 4096 && out % 32 == 0);
     float step = inputScale;
     int zero = 0;
@@ -70,8 +73,8 @@ void PackedLinear::vector(const float* x, float* y, bool residual) const {
                 uint8x16_t packed = vld1q_u8(ptr + j * 16);
                 auto lo = vreinterpretq_s8_u8(vandq_u8(packed, vdupq_n_u8(15)));
                 auto hi = vreinterpretq_s8_u8(vshrq_n_u8(packed, 4));
-                acc[2 * j] = vdotq_s32(acc[2 * j], vzip1q_s8(lo, hi), a);
-                acc[2 * j + 1] = vdotq_s32(acc[2 * j + 1], vzip2q_s8(lo, hi), a);
+                acc[2 * j] = Dot::add(acc[2 * j], vzip1q_s8(lo, hi), a);
+                acc[2 * j + 1] = Dot::add(acc[2 * j + 1], vzip2q_s8(lo, hi), a);
             }
         }
         const auto* scales = reinterpret_cast<const float*>(ptr);
@@ -86,6 +89,16 @@ void PackedLinear::vector(const float* x, float* y, bool residual) const {
         }
         ptr += 256;
     }
+}
+
+template __attribute__((target("dotprod")))
+void packedVector<HardwareDot>(const PackedLinear&, const float*, float*, bool);
+
+void PackedLinear::vector(const float* x, float* y, bool residual) const {
+    if (hasHardwareDot())
+        packedVector<HardwareDot>(*this, x, y, residual);
+    else
+        packedVector<NeonDot>(*this, x, y, residual);
 }
 
 } // namespace asr

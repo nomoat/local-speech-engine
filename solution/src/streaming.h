@@ -30,6 +30,9 @@ public:
     ~Stream();
     const std::string& push(Samples samples);
     std::string finish();
+    void reset();
+    // True when one more 160 ms group could leave too few slots for finish().
+    bool needsBoundary() const;
 };
 
 } // namespace asr

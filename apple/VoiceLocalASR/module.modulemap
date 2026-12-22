@@ -1,0 +1,5 @@
+module VoiceLocalASR {
+    header "VoiceLocalASR.h"
+    link "VoiceLocalASR"
+    export *
+}

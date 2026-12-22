@@ -1,4 +1,6 @@
 #include "engine.h"
+#include "dot_product.h"
+#include "worker_tuning.h"
 
 #include <Accelerate/Accelerate.h>
 #include <arm_neon.h>
@@ -59,7 +61,7 @@ struct GroupProduct {
     float beta;
     alignas(64) int8_t q[4][4096];
     int sums[4];
-    static constexpr int workers = 4;
+    int workers = 4;
 
     void prepare(const Matrix& x) {
         for (int r = 0; r < 4; ++r) {
@@ -79,7 +81,7 @@ struct GroupProduct {
         }
     }
 
-    void run(int worker) const {
+    template <typename Dot> void run(int worker) const {
         int tiles = (w.out + 31) / 32;
         for (int tile = worker * tiles / workers; tile < (worker + 1) * tiles / workers; ++tile) {
             const auto* base = w.tiles + size_t(tile) * (16 * w.in + 256);
@@ -108,7 +110,7 @@ struct GroupProduct {
                         auto v = vreinterpretq_s8_s32(vdupq_n_s32(word));
 #pragma clang loop unroll(full)
                         for (int j = 0; j < 4; ++j)
-                            acc[r][j] = vdotq_s32(acc[r][j], weights[j], v);
+                            acc[r][j] = Dot::add(acc[r][j], weights[j], v);
                     }
                 }
                 for (int j = 0; j < 4; ++j) {
@@ -126,6 +128,25 @@ struct GroupProduct {
         }
     }
 };
+
+template __attribute__((target("dotprod"))) void GroupProduct::run<HardwareDot>(int) const;
+
+template <typename Dot> void multiply(GroupProduct& product) {
+    if (product.workers == 1) {
+        product.run<Dot>(0);
+        return;
+    }
+    dispatch_apply_f(product.workers, DISPATCH_APPLY_AUTO, &product, [](void* ctx, size_t i) {
+        static_cast<GroupProduct*>(ctx)->run<Dot>(int(i));
+    });
+}
+
+void runProduct(GroupProduct& product) {
+    if (hasHardwareDot())
+        multiply<HardwareDot>(product);
+    else
+        multiply<NeonDot>(product);
+}
 } // namespace
 
 static void project(const Linear& w, Matrix& x, Matrix& y, float beta) {
@@ -133,9 +154,19 @@ static void project(const Linear& w, Matrix& x, Matrix& y, float beta) {
     if (x.rows == 4 && w.bits == 4 && w.in <= 4096 && w.in % 16 == 0 && w.out % 16 == 0 && w.inputScale) {
         GroupProduct product{w, y, beta, {}, {}};
         product.prepare(x);
-        dispatch_apply_f(GroupProduct::workers, DISPATCH_APPLY_AUTO, &product, [](void* ctx, size_t i) {
-            static_cast<GroupProduct*>(ctx)->run(int(i));
-        });
+#if defined(VOICEASR_RUNTIME_CPU)
+        const int workers = workerCount();
+        if (!workers && w.in == kAcoustic && w.out == 3072) {
+            thread_local WorkerTuning tuning;
+            product.workers = tuning.next();
+            const auto start = WorkerTuning::Clock::now();
+            runProduct(product);
+            tuning.observe(start);
+            return;
+        }
+        if (workers) product.workers = workers;
+#endif
+        runProduct(product);
         return;
     }
     quantize(x, w.inputScale);
