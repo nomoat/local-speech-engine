@@ -15,14 +15,23 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 
-# Model dimensions from weights/config.json
+# Network and audio dimensions
 BANDS = 84
 WIN = 320
 HOP = 160
 NFFT = 512
 HIDDEN = 64
 LAYERS = 3
-FEPS = np.float32(1e-12)
+RATE = 16000
+
+# Empirical calibration for the audio front end, not model metadata.
+# Keep one absolute reference across chunks, including silence and quiet speech.
+WINDOW = np.kaiser(WIN, beta=4.0)
+REFERENCE_POWER = 10.0
+POWER_FLOOR = 1e-7
+DB_SCALE = 0.6
+STATIONARY_FRAMES = 6
+STATIONARY_RANGE = 0.075
 
 
 def load_safetensors(path: Path):
@@ -43,49 +52,85 @@ def load_safetensors(path: Path):
     return tensors
 
 
-def mel_filterbank(n_mels=BANDS, fmin=0.0, fmax=8000.0, nfft=NFFT, sr=16000):
+def mel_filterbank(n_mels=BANDS, fmin=0.0, fmax=8000.0, nfft=NFFT, sr=RATE):
+    """Area-normalized Slaney triangles evaluated at the actual FFT frequencies."""
+    fmax = min(fmax, sr / 2)
+    if not 0 <= fmin < fmax:
+        raise ValueError("Expected 0 <= fmin < min(fmax, Nyquist)")
+
     def mel(hz):
-        return 2595.0 * np.log10(1.0 + hz / 700.0)
-    def imel(m):
-        return 700.0 * (10.0 ** (m / 2595.0) - 1.0)
-    pts = np.linspace(mel(fmin), mel(fmax), n_mels + 2)
-    hz = imel(pts)
-    bins = np.clip(np.floor((nfft + 1) * hz / sr).astype(int), 0, nfft // 2)
-    w = np.zeros((n_mels, nfft // 2 + 1), dtype=np.float32)
-    for m in range(n_mels):
-        l, c, r = bins[m], bins[m + 1], bins[m + 2]
-        if l < c:
-            for k in range(l, c):
-                w[m, k] = (k - l) / (c - l)
-        if c < r:
-            for k in range(c, r):
-                w[m, k] = (r - k) / (r - c)
-        if l == c or c == r:
-            if c < w.shape[1]:
-                w[m, c] = 1.0
-    return w
+        if hz < 1000:
+            return hz * 0.015
+        return 15 + 27 * np.log(hz / 1000) / np.log(6.4)
+
+    points = np.linspace(mel(fmin), mel(fmax), n_mels + 2)
+    hz = np.where(points < 15, points / 0.015, 1000 * 6.4 ** ((points - 15) / 27))
+    # Do not round band edges to bin indices. Several low-frequency bands
+    # are only slightly wider than one FFT bin on either side of the peak.
+    delta = np.fft.rfftfreq(nfft, 1 / sr)[None, :] - hz[:, None]
+    widths = np.diff(hz)
+    up = delta[:-2] / widths[:-1, None]
+    down = -delta[2:] / widths[1:, None]
+    weights = np.maximum(0, np.minimum(up, down))
+    weights *= (2 / (hz[2:] - hz[:-2]))[:, None]
+    return weights.astype(np.float32)
 
 
-def features(pcm: np.ndarray, *, preemph=0.97, remove_mean=True, fmax=8000.0):
-    """Compute 84-band log-mel features, one frame per 10 ms (hop 160)."""
-    x = np.asarray(pcm, dtype=np.float64)
-    if len(x) < WIN:
-        return np.zeros((0, BANDS), dtype=np.float32)
-    n = np.arange(WIN)
-    window = ((0.5 - 0.5 * np.cos(2 * np.pi * n / (WIN - 1))) ** 0.85).astype(np.float64)
-    bank = mel_filterbank(fmax=fmax)
-    out = []
-    for start in range(0, len(x) - WIN + 1, HOP):
-        fr = x[start:start + WIN]
-        if remove_mean:
-            fr = fr - fr.mean()
-        if preemph:
-            fr = fr - preemph * np.concatenate([fr[:1], fr[:-1]])
-        spec = np.fft.rfft(fr * window, n=NFFT)
-        power = (spec.real ** 2 + spec.imag ** 2).astype(np.float64)
-        e = bank @ power
-        out.append(np.log(np.maximum(e, 1e-12)))
-    return np.asarray(out, dtype=np.float32)
+DEFAULT_BANK = mel_filterbank()
+
+
+class _Frontend:
+    def __init__(self):
+        self.pending = np.empty(0, dtype=np.int16)
+        self.history = np.zeros((STATIONARY_FRAMES - 1, BANDS))
+
+    def _suppress_stationary(self, energy):
+        """Attenuate near-constant spectra, including tones with harmonics."""
+        powers = np.concatenate((self.history, energy))
+        self.history[:] = powers[-len(self.history):]
+        recent = np.lib.stride_tricks.sliding_window_view(powers, STATIONARY_FRAMES, axis=0)
+        # Compare the envelopes across all bands. A narrow but changing vowel
+        # should pass through. Only the current and preceding frames are used.
+        low = recent.min(axis=2).sum(axis=1)
+        high = recent.max(axis=2).sum(axis=1)
+        change = 1 - low / np.maximum(high, POWER_FLOOR)
+        gain = np.clip(change / STATIONARY_RANGE - 1, 0, 1)
+        return energy * gain[:, None]
+
+    def process(self, pcm, *, preemph=0.0, remove_mean=False, fmax=8000.0):
+        x = np.asarray(pcm)
+        if x.ndim != 1:
+            raise ValueError("Expected mono PCM as a one-dimensional array")
+        if self.pending.size:
+            x = np.concatenate((self.pending, x))
+        if len(x) < WIN:
+            self.pending = x.copy()
+            return np.empty((0, BANDS), dtype=np.float32)
+        bank = DEFAULT_BANK if fmax == RATE / 2 else mel_filterbank(fmax=fmax)
+        frames = np.lib.stride_tricks.sliding_window_view(x, WIN)[::HOP]
+        out = np.empty((len(frames), BANDS), dtype=np.float32)
+        # Limit FFT scratch space for long recordings. No operation depends on
+        # later frames or on the peak level of a whole recording.
+        batch_size = 256
+        for start in range(0, len(frames), batch_size):
+            batch = slice(start, start + batch_size)
+            fr = frames[batch].astype(np.float64) / 32768.0
+            if remove_mean:
+                fr -= fr.mean(axis=1, keepdims=True)
+            if preemph:
+                fr -= preemph * np.concatenate([fr[:, :1], fr[:, :-1]], axis=1)
+            spectrum = np.fft.rfft(fr * WINDOW, n=NFFT)
+            power = spectrum.real ** 2 + spectrum.imag ** 2
+            energy = (power @ bank.T) / REFERENCE_POWER
+            energy = self._suppress_stationary(energy)
+            out[batch] = DB_SCALE * 10 * np.log10(np.maximum(energy, POWER_FLOOR))
+        self.pending = x[len(frames) * HOP:].copy()
+        return out
+
+
+def features(pcm: np.ndarray, *, preemph=0.0, remove_mean=False, fmax=8000.0):
+    """16 kHz mono samples in signed 16-bit units → one 84-band frame per hop."""
+    return _Frontend().process(pcm, preemph=preemph, remove_mean=remove_mean, fmax=fmax)
 
 
 class VadV4:
@@ -116,6 +161,12 @@ class VadV4:
     def reset(self):
         self.h = [np.zeros(HIDDEN, dtype=np.float32) for _ in range(LAYERS)]
         self.c = [np.zeros(HIDDEN, dtype=np.float32) for _ in range(LAYERS)]
+        self._frontend = _Frontend()
+
+    def process(self, pcm: np.ndarray, **feature_options) -> np.ndarray:
+        """Score complete frames, retaining overlap and LSTM state for the next chunk."""
+        frames = self._frontend.process(pcm, **feature_options)
+        return np.fromiter((self.step(f) for f in frames), dtype=np.float32, count=len(frames))
 
     @staticmethod
     def _sigmoid(x):
@@ -149,9 +200,15 @@ class VadV4:
 
 
 def probabilities(pcm: np.ndarray, **feature_options) -> np.ndarray:
-    model = VadV4()
-    feats = features(pcm, **feature_options)
-    return np.asarray([model.step(f) for f in feats], dtype=np.float32)
+    """Score an independent recording. For live audio, reuse VadV4.process()."""
+    return VadV4().process(pcm, **feature_options)
+
+
+def file_scores(path, weights_dir):
+    model = VadV4(weights_dir)
+    with open(path, "rb") as source:
+        while chunk := source.read(2 * HOP * 32):
+            yield from model.process(np.frombuffer(chunk, dtype="<i2"))
 
 
 def main():
@@ -160,23 +217,12 @@ def main():
     ap.add_argument("--events", action="store_true", help="apply tools/vad_v4_scores.py smoothing")
     ap.add_argument("--weights", type=Path, default=None, help="directory containing model.safetensors")
     args = ap.parse_args()
-    pcm = np.fromfile(args.pcm, dtype="<i2").astype(np.float32)
-    if args.weights:
-        model = VadV4(args.weights)
-        feats = features(pcm)
-        probs = np.asarray([model.step(f) for f in feats], dtype=np.float32)
-    else:
-        probs = probabilities(pcm)
+    probs = file_scores(args.pcm, args.weights)
     if args.events:
         sys.path.insert(0, str(HERE.parent / "tools"))
-        from vad_v4_scores import Decisions, MAIN, TAIL
-        dec = Decisions(MAIN)
-        for p in probs:
-            st = dec.push(float(p))
-            if st:
-                print(json.dumps({"scores_read": dec.count, "event": st}))
-        if dec.active:
-            print(json.dumps({"scores_read": dec.count, "event": "eof"}))
+        from vad_v4_scores import events
+        for event in events(probs):
+            print(json.dumps(event), flush=True)
     else:
         for p in probs:
             print(f"{float(p):.6f}")
