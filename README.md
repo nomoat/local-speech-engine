@@ -17,4 +17,5 @@ Use headerless mono 16 kHz signed 16-bit little-endian PCM. See the [model guide
 - [Voxt Local for macOS](macos/Voxt/)
 - [Streaming library for iOS](apple/VoiceLocalASR/)
 - [Second pass](nonstream/)
+- [Voice activity detection](vad/)
 - [Local entity extraction](tools/context_ner.py)
