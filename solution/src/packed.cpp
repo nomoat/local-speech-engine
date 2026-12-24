@@ -28,7 +28,7 @@ void TileProduct::loadNibbles(const float* const* x, int zero) {
     assert(in % 16 == 0 && in <= kMaxInput && (rows == 4 ? out % 16 : out % 32) == 0);
     kernel = activeKernel();
     bytes = false;
-    // The matrix instruction only pays for itself with four rows.
+    // The matrix kernel is only written for four rows.
     if (kernel == Kernel::matrix && rows != 4) kernel = Kernel::dot;
     float inverse[4]{};
     int total[4]{};
@@ -85,7 +85,8 @@ void TileProduct::loadBytes(const float* const* x) {
         for (int i = 0; i < in; i += 4) {
             const auto n = vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(vld1q_f32(x[r] + i), inverse)));
             const auto v = vmax_s8(vqmovn_s16(vcombine_s16(n, n)), vdup_n_s8(-127));
-            vst1_lane_s32(reinterpret_cast<int32_t*>(q + 4 * i + 4 * r), vreinterpret_s32_s8(v), 0);
+            const int32_t group = vget_lane_s32(vreinterpret_s32_s8(v), 0);
+            std::memcpy(q + 4 * i + 4 * r, &group, sizeof(group));
         }
     }
 }
@@ -136,8 +137,9 @@ template <typename Dot, int R, int V> void TileProduct::nibbles(int first, int l
     }
 }
 
-// FEAT_I8MM (A15 and later) multiplies two outputs by two activation rows
-// over eight inputs in one instruction, twice the work of SDOT.
+// With FEAT_I8MM, one instruction multiplies two outputs by two activation
+// rows over eight inputs. SDOT covers half as many products. That is not a
+// measure of speed, which depends on the processor.
 void TileProduct::nibblePairs(int first, int last) const {
     for (int tile = first; tile < last; ++tile) {
         const auto* base = tiles + size_t(tile) * (16 * in + 256);
@@ -206,7 +208,15 @@ template <typename Dot, int R> void TileProduct::wholeBytes(int first, int last)
             const auto* w = reinterpret_cast<const int8_t*>(base) + half * 64;
             const auto* x = q;
             for (int i = 0; i < in; i += 4, w += 128, x += 16) {
-                const auto input = vld1q_s8(x);
+                int8x16_t input;
+                if constexpr (R == 1) {
+                    // loadBytes leaves the groups of absent rows unset.
+                    int32_t group;
+                    std::memcpy(&group, x, sizeof(group));
+                    input = vreinterpretq_s8_s32(vsetq_lane_s32(group, vdupq_n_s32(0), 0));
+                } else {
+                    input = vld1q_s8(x);
+                }
 #pragma clang loop unroll(full)
                 for (int j = 0; j < 4; ++j) Dot::add(sum, j, vld1q_s8(w + j * 16), input);
             }

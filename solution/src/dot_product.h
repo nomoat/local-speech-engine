@@ -8,7 +8,7 @@ namespace asr {
 
 // x holds one group of four input bytes for each of up to four activation
 // rows. Every 32-bit lane of w holds the matching coefficients of one output.
-// The baseline iOS 17 CPU does not have SDOT. Keep the fast instruction in
+// SDOT is not part of the arm64 baseline for iOS 17. Keep the fast instruction in
 // separately targeted functions, selected once per projection, never per lane.
 template <int row> inline int8x16_t inputGroup(int8x16_t x) {
     return vreinterpretq_s8_s32(vdupq_laneq_s32(vreinterpretq_s32_s8(x), row));

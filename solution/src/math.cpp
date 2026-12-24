@@ -63,8 +63,9 @@ static void bind(TileProduct& product, const Linear& w, Matrix& y, int first, in
     for (int r = 0; r < rows; ++r) product.y[r] = y[first + r];
 }
 
-// The 8-bit layers have 8.7 million coefficients. Expanding them to Float32
-// for each streaming step cost far more than these products.
+// The 8-bit layers have 8.7 million coefficients. Use them in place instead of
+// expanding them to Float32 for each streaming step. Exact integer sums round
+// differently from a Float32 product, which can change a close token decision.
 static void projectBytes(const Linear& w, const Matrix& x, Matrix& y, bool residual) {
     TileProduct product;
     for (int first = 0; first < x.rows;) {
