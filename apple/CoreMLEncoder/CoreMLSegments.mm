@@ -56,6 +56,15 @@ NSDictionary* readManifest(const std::string& folder) {
     NSDictionary* manifest = value;
     if (![manifest[@"schema"] isEqual:@1] || ![manifest[@"segments"] isEqual:@(kSegments)])
         throw std::runtime_error("unsupported manifest");
+    for (NSString* field in @[ @"settings", @"sources" ]) {
+        NSDictionary* values = manifest[field];
+        if (![values isKindOfClass:NSDictionary.class] || !values.count)
+            throw std::runtime_error(std::string("the manifest has no valid ") + field.UTF8String);
+        for (NSString* key in values) {
+            if (![values[key] isKindOfClass:NSString.class])
+                throw std::runtime_error(std::string("the manifest has a value that is not text: ") + field.UTF8String + "." + (key.UTF8String ?: "?"));
+        }
+    }
     return manifest;
 }
 
@@ -214,6 +223,7 @@ CoreMLSegments::CoreMLSegments(const std::string& folder, Units units, const std
                 throw std::runtime_error("the Core ML models were exported from different data: " + source.substr(0, split));
         }
         NSData* settings = [NSJSONSerialization dataWithJSONObject:manifest[@"settings"] options:NSJSONWritingSortedKeys error:nil];
+        if (!settings) throw std::runtime_error("cannot read the manifest settings");
         impl->settings.assign(static_cast<const char*>(settings.bytes), settings.length);
         auto& m = *impl;
         for (int i = 0; i < kSegments; ++i) {

@@ -2,7 +2,7 @@
 
 This runs the real 24-block streaming encoder through Core ML, to find out whether the Apple Neural Engine (ANE) suits it. It is not part of a product. The product SDK builds do not define `ASR_SEGMENT_EXPERIMENT` and contain none of this code.
 
-**Status: written, not yet built or run. There are no speed, energy, accuracy or ANE results.**
+**Status: the tool and the iOS library build. The export awaits verification. There are no speed, energy, accuracy or ANE results.**
 
 ## Design
 

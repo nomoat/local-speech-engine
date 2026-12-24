@@ -121,7 +121,11 @@ class Layout:
 
 
 class Graph:
-    """MIL for one segment. Tensors are [1, channels, 1, time step] in Float16."""
+    """MIL for one segment. Tensors are [1, channels, 1, time step] in Float16.
+
+    `output` is empty, or name="..." for a model output. The MIL builder chooses
+    a name only when the argument is absent. It rejects name=None.
+    """
 
     def __init__(self, options):
         import coremltools as ct
@@ -140,17 +144,17 @@ class Graph:
     def channels(self, values):
         return self.half(values).reshape(1, -1, 1, 1)
 
-    def norm(self, x, norm, name=None):
+    def norm(self, x, norm, **output):
         mb = self.mb
         if self.options.norm == "layer_norm":
             return mb.layer_norm(x=x, axes=[1], gamma=self.half(norm.gain), beta=self.half(norm.shift),
-                                 epsilon=np.float16(1e-5), name=name)
+                                 epsilon=np.float16(1e-5), **output)
         centered = mb.sub(x=x, y=mb.reduce_mean(x=x, axes=[1], keep_dims=True))
         variance = mb.reduce_mean(x=mb.mul(x=centered, y=centered), axes=[1], keep_dims=True)
         unit = mb.mul(x=centered, y=mb.rsqrt(x=variance, epsilon=np.float16(1e-5)))
-        return mb.add(x=mb.mul(x=unit, y=self.channels(norm.gain)), y=self.channels(norm.shift), name=name)
+        return mb.add(x=mb.mul(x=unit, y=self.channels(norm.gain)), y=self.channels(norm.shift), **output)
 
-    def linear(self, x, layer, name=None):
+    def linear(self, x, layer, **output):
         mb = self.mb
         if self.options.activations == "int8":
             # The original calibration: round to a step and keep -127...127.
@@ -165,13 +169,13 @@ class Graph:
                 scale=self.half(layer.scale).reshape(outputs, 1, 1, 1))
         else:
             weight = self.half(layer.codes * layer.scale[:, None]).reshape(outputs, inputs, 1, 1)
-        return mb.conv(x=x, weight=weight, bias=self.half(layer.bias), pad_type="valid", name=name)
+        return mb.conv(x=x, weight=weight, bias=self.half(layer.bias), pad_type="valid", **output)
 
     def gelu(self, x):
         return self.mb.gelu(x=x, mode="TANH_APPROXIMATION")
 
-    def feed_forward(self, x, norm, up, down, name=None):
-        return self.mb.add(x=x, y=self.linear(self.gelu(self.linear(self.norm(x, norm), up)), down), name=name)
+    def feed_forward(self, x, norm, up, down, **output):
+        return self.mb.add(x=x, y=self.linear(self.gelu(self.linear(self.norm(x, norm), up)), down), **output)
 
     def finish_block(self, x, attention, b):
         mb = self.mb
@@ -190,10 +194,10 @@ class Graph:
         if index:
             x = self.finish_block(x, attention, layout.blocks[index - 1])
         if index == SEGMENTS - 1:
-            return self.norm(x, layout.encoder_norm, "x_out")
+            return self.norm(x, layout.encoder_norm, name="x_out")
         b = layout.blocks[index]
-        x = self.feed_forward(x, b.before_ff, b.up, b.down, "x_out")
-        return x, self.linear(self.norm(x, b.before_attention), b.qkv, "qkv")
+        x = self.feed_forward(x, b.before_ff, b.up, b.down, name="x_out")
+        return x, self.linear(self.norm(x, b.before_attention), b.qkv, name="qkv")
 
     def convert(self, layout, index):
         ct, mb = self.ct, self.mb
@@ -220,6 +224,14 @@ def operations(model):
         if operation.type != "const":
             counts[operation.type] = counts.get(operation.type, 0) + 1
     return counts
+
+
+def check_interface(model, index):
+    description = model.get_spec().description
+    inputs = [feature.name for feature in description.input]
+    outputs = [feature.name for feature in description.output]
+    if inputs != ["x", "attention"][:2 if index else 1] or outputs != ["x_out", "qkv"][:2 if index < SEGMENTS - 1 else 1]:
+        raise SystemExit(f"Unexpected interface in segment {index}: {inputs} -> {outputs}")
 
 
 def expected_convolutions(index):
@@ -250,6 +262,7 @@ def main():
     counts = []
     for index in range(SEGMENTS):
         model = graph.convert(layout, index)
+        check_interface(model, index)
         found = operations(model)
         if found.get("ios18.conv", found.get("conv")) != expected_convolutions(index):
             raise SystemExit(f"Unexpected operations in segment {index}: {found}")
