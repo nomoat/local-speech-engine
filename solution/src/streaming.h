@@ -16,7 +16,7 @@ struct AcousticState {
     }
 };
 
-Matrix featureFrames(Samples samples, int frames);
+Matrix featureFrames(const Parameters& parameters, Samples samples, int frames);
 Matrix encodeNext(const Model& model, AcousticState& state, const Matrix& frames);
 
 // Both calls return the cumulative token bytes for the current utterance.

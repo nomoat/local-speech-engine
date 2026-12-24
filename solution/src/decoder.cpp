@@ -1,7 +1,9 @@
 #include "streaming.h"
 
 #include <Accelerate/Accelerate.h>
-#ifdef VOICEASR_STATIC_VOCAB
+#if defined(ASR_EXTERNAL_DATA)
+// The vocabulary belongs to the model and is read from a verified file.
+#elif defined(VOICEASR_STATIC_VOCAB)
 extern "C" const unsigned char voiceasr_vocab[];
 extern "C" const size_t voiceasr_vocab_size;
 #else
@@ -14,20 +16,12 @@ extern "C" const size_t voiceasr_vocab_size;
 #include <string_view>
 
 namespace asr {
-namespace {
 
 // A BPE piece can end halfway through a UTF-8 character. Keep its exact bytes
-// until after concatenation. The build embeds the model vocabulary as data.
-std::vector<std::string_view> readVocabulary() {
-#ifdef VOICEASR_STATIC_VOCAB
-    const auto* p = voiceasr_vocab;
-    const auto length = voiceasr_vocab_size;
-#else
-    unsigned long length = 0;
-    auto* p = getsectiondata(&_mh_execute_header, "__TEXT", "__asrvocab", &length);
-    if (!p) throw std::runtime_error("missing vocabulary section");
-#endif
-    auto* end = p + length;
+// until after concatenation.
+std::vector<std::string_view> readVocabulary(std::span<const uint8_t> data) {
+    const auto* p = data.data();
+    const auto* end = p + data.size();
     std::vector<std::string_view> pieces(kVocab);
     for (auto& text : pieces) {
         if (end - p < 2) throw std::runtime_error("truncated vocabulary");
@@ -40,6 +34,25 @@ std::vector<std::string_view> readVocabulary() {
     if (p != end) throw std::runtime_error("unexpected vocabulary size");
     return pieces;
 }
+
+namespace {
+
+#ifndef ASR_EXTERNAL_DATA
+// These builds embed the model vocabulary as data that lives with the process.
+const std::vector<std::string_view>& embeddedVocabulary() {
+#ifdef VOICEASR_STATIC_VOCAB
+    static const auto pieces = readVocabulary({voiceasr_vocab, voiceasr_vocab_size});
+#else
+    static const auto pieces = [] {
+        unsigned long length = 0;
+        auto* p = getsectiondata(&_mh_execute_header, "__TEXT", "__asrvocab", &length);
+        if (!p) throw std::runtime_error("missing vocabulary section");
+        return readVocabulary({p, size_t(length)});
+    }();
+#endif
+    return pieces;
+}
+#endif
 
 constexpr int kMaxPieces = 5;
 constexpr int kBlank = 64;
@@ -103,7 +116,11 @@ public:
 
 void consume(const Model& model, Decoder& decoder, const Matrix& audio, std::string& result,
              bool more) {
-    static const auto pieces = readVocabulary();
+#ifdef ASR_EXTERNAL_DATA
+    const auto& pieces = model.pieces;
+#else
+    const auto& pieces = embeddedVocabulary();
+#endif
     alignas(64) float blank[kHidden], embedding[kHidden];
     model.tokens.embedding(kBlank, blank);
     for (int t = 0; t < audio.rows; ++t) {
@@ -144,7 +161,7 @@ struct Stream::Impl {
     explicit Impl(const Model& m) : model(m), decoder(m, kPositions) {}
 
     void accept(Samples input, int frames, bool more) {
-        auto embedding = encodeNext(model, acoustic, featureFrames(input, frames));
+        auto embedding = encodeNext(model, acoustic, featureFrames(model.parameters, input, frames));
         consume(model, decoder, embedding, text, more);
     }
 };

@@ -1,0 +1,7 @@
+module LocalSpeechTrial {
+    header "LocalSpeechTrial.h"
+    link "LocalSpeechTrial"
+    link "c++"
+    link framework "Accelerate"
+    export *
+}

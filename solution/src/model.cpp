@@ -1,5 +1,8 @@
 #include "engine.h"
+#ifndef ASR_EXTERNAL_DATA
+#include "cmvn.h"
 #include "scales.h"
+#endif
 
 #include <CommonCrypto/CommonDigest.h>
 #include <arm_neon.h>
@@ -12,11 +15,13 @@
 #include <cstring>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace asr {
 namespace {
 
 constexpr size_t kShard = 64u << 20;
+#ifndef ASR_EXTERNAL_DATA
 constexpr auto kCache = "cpu";
 
 // The static files have no tensor names, shapes or version header. Check their
@@ -30,32 +35,20 @@ constexpr std::string_view kDigests[] = {
 };
 
 std::shared_ptr<const uint8_t> mapShard(const std::filesystem::path& folder, int index) {
-    auto path = folder / ("0_0_0_0_" + std::to_string(index) + ".static");
-    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) throw std::runtime_error("missing CPU weights: " + path.string());
-    struct stat st{};
-    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size != kShard) {
-        close(fd);
-        throw std::runtime_error("incorrect weight file size: " + path.string());
-    }
-    void* p = mmap(nullptr, kShard, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (p == MAP_FAILED) throw std::runtime_error("cannot map " + path.string());
-    std::shared_ptr<const uint8_t> file(static_cast<uint8_t*>(p),
-                                        [p](const uint8_t*) { munmap(p, kShard); });
-
-    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(p, kShard, digest);
-    std::string hex;
-    for (auto v : digest) {
-        constexpr char digits[] = "0123456789abcdef";
-        hex += digits[v >> 4];
-        hex += digits[v & 15];
-    }
-    if (hex != kDigests[index])
-        throw std::runtime_error("unsupported or corrupt CPU weights: " + path.string());
-    return file;
+    return mapVerified(folder / ("0_0_0_0_" + std::to_string(index) + ".static"), kShard, kDigests[index]);
 }
+
+Parameters embeddedParameters() {
+    Parameters p;
+    std::copy_n(cmvn::mean, kBands, p.mean);
+    std::copy_n(cmvn::invstd, kBands, p.inverseDeviation);
+    std::memcpy(p.decoderScale, kDecoderScale, sizeof(p.decoderScale));
+    p.frontScale = kFrontScale;
+    p.audioScale = kAudioScale;
+    std::memcpy(p.acousticScale, kAcousticScale, sizeof(p.acousticScale));
+    return p;
+}
+#endif
 
 // A tile contains 32 output channels. Each group of four inputs stores
 // four coefficients for output 0, then four for output 1, and so on.
@@ -128,6 +121,33 @@ struct Layout {
 
 } // namespace
 
+std::shared_ptr<const uint8_t> mapVerified(const std::filesystem::path& path, size_t bytes,
+                                           std::string_view sha256) {
+    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) throw DataError(true, "missing model data: " + path.string());
+    struct stat st{};
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || size_t(st.st_size) != bytes) {
+        close(fd);
+        throw DataError(false, "incorrect model data size: " + path.string());
+    }
+    void* p = mmap(nullptr, bytes, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) throw std::runtime_error("cannot map " + path.string());
+    std::shared_ptr<const uint8_t> file(static_cast<uint8_t*>(p),
+                                        [p, bytes](const uint8_t*) { munmap(p, bytes); });
+
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(p, CC_LONG(bytes), digest);
+    std::string hex;
+    for (auto v : digest) {
+        constexpr char digits[] = "0123456789abcdef";
+        hex += digits[v >> 4];
+        hex += digits[v & 15];
+    }
+    if (hex != sha256) throw DataError(false, "unsupported or corrupt model data: " + path.string());
+    return file;
+}
+
 void Linear::expand(float* dst) const {
     if (bits == 4)
         unpack<4>(*this, dst);
@@ -135,13 +155,24 @@ void Linear::expand(float* dst) const {
         unpack<8>(*this, dst);
 }
 
+#ifndef ASR_EXTERNAL_DATA
 Model::Model(const std::filesystem::path& directory)
     : Model(ShardDirectory{directory / kCache}) {}
 
-Model::Model(const ShardDirectory& shards) {
-    const auto& folder = shards.path;
-    for (size_t i = 0; i < files.size(); ++i) files[i] = mapShard(folder, i);
+Model::Model(const ShardDirectory& shards) : parameters(embeddedParameters()) {
+    for (size_t i = 0; i < files.size(); ++i) files[i] = mapShard(shards.path, i);
+    bind();
+}
+#else
+Model::Model(Data data)
+    : vocabularyFile(std::move(data.vocabulary)),
+      pieces(readVocabulary({vocabularyFile.get(), data.vocabularyBytes})), parameters(data.parameters),
+      files(std::move(data.shards)) {
+    bind();
+}
+#endif
 
+void Model::bind() {
     Layout data{*this};
     position = reinterpret_cast<const int8_t*>(data.take(kPositions * kHidden));
     data.take(32);
@@ -150,7 +181,7 @@ Model::Model(const ShardDirectory& shards) {
     data.take(64);
     for (size_t i = 0; i < decoder.size(); ++i) {
         auto& b = decoder[i];
-        auto& step = kDecoderScale[i];
+        auto& step = parameters.decoderScale[i];
         b.beforeAttention = data.norm(kHidden);
         b.qkv = data.packed(kHidden, 3 * kHidden, step[0]);
         b.attentionOut = data.packed(kHidden, kHidden, step[1]);
@@ -164,10 +195,10 @@ Model::Model(const ShardDirectory& shards) {
     rotary = data.floats(2 * 8192 * 55);
     conv1 = data.linear(9 * 4, 256, 0, 8);
     conv2 = data.linear(9 * 256, 256, 0, 8);
-    convOut = data.linear(20 * 256, kAcoustic, kFrontScale, 8);
+    convOut = data.linear(20 * 256, kAcoustic, parameters.frontScale, 8);
     for (size_t i = 0; i < encoder.size(); ++i) {
         auto& b = encoder[i];
-        const auto& step = kAcousticScale[i];
+        const auto& step = parameters.acousticScale[i];
         b.beforeFF = data.norm(kAcoustic);
         b.up = data.linear(kAcoustic, 3072, step[0]);
         b.down = data.linear(3072, kAcoustic, step[1]);
@@ -186,7 +217,7 @@ Model::Model(const ShardDirectory& shards) {
         b.final = data.norm(kAcoustic);
     }
     encoderNorm = data.norm(kAcoustic);
-    audio = data.linear(4 * kAcoustic, kHidden, kAudioScale, 8);
+    audio = data.linear(4 * kAcoustic, kHidden, parameters.audioScale, 8);
     tokens = data.packed(kHidden, kVocab, 0);
     constexpr std::array<size_t, 5> end{67106944, 67106688, 67107712, 67106496, 66935744};
     if (data.cursor != end) throw std::runtime_error("inconsistent CPU model layout");

@@ -85,7 +85,7 @@ std::string transcribe(const Model& model, Samples samples) {
             int stop = end - begin > kMaxFrames ? quietCut(rms, begin, end) : end;
             size_t last = std::min(samples.size(), size_t(stop * kStep));
             auto piece = samples.subspan(begin * kStep, last - begin * kStep);
-            append(result, decode(model, encode(model, features(piece))));
+            append(result, decode(model, encode(model, features(model.parameters, piece))));
             begin = stop;
         }
     };

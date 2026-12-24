@@ -5,7 +5,9 @@
 #include <filesystem>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace asr {
@@ -17,6 +19,28 @@ constexpr int kAcoustic = 880;
 constexpr int kHidden = 1024;
 constexpr int kPositions = 2048;
 constexpr int kVocab = 64000;
+
+// Calibration read with the weights. The file form is this exact sequence of
+// little-endian floats, so it can be mapped and copied without parsing.
+struct Parameters {
+    float mean[kBands], inverseDeviation[kBands];
+    float decoderScale[12][4];
+    float frontScale, audioScale;
+    float acousticScale[24][8];
+};
+static_assert(sizeof(Parameters) == 402 * sizeof(float));
+
+struct DataError : std::runtime_error {
+    bool missing;
+    DataError(bool absent, const std::string& reason) : std::runtime_error(reason), missing(absent) {}
+};
+
+// Map a read-only file and check its size and SHA-256 on the mapping itself.
+std::shared_ptr<const uint8_t> mapVerified(const std::filesystem::path& path, size_t bytes,
+                                           std::string_view sha256);
+
+// The pieces point into data, which must outlive them.
+std::vector<std::string_view> readVocabulary(std::span<const uint8_t> data);
 
 // Row-major throughout. One row is one acoustic time step or one decoder input.
 struct Matrix {
@@ -68,11 +92,28 @@ struct DecoderBlock {
 };
 
 struct Model {
+#ifdef ASR_EXTERNAL_DATA
+    struct Data {
+        std::array<std::shared_ptr<const uint8_t>, 5> shards;
+        std::shared_ptr<const uint8_t> vocabulary;
+        size_t vocabularyBytes;
+        Parameters parameters;
+    };
+    explicit Model(Data data);
+    std::shared_ptr<const uint8_t> vocabularyFile;
+    std::vector<std::string_view> pieces;
+#else
     explicit Model(const std::filesystem::path& directory);
     // Standalone bundles can supply the five verified shards directly.
     struct ShardDirectory { std::filesystem::path path; };
     explicit Model(const ShardDirectory& shards);
+#endif
 
+    // Views below point into the mappings.
+    Model(const Model&) = delete;
+    Model& operator=(const Model&) = delete;
+
+    Parameters parameters;
     // Keep the read-only model mappings alive for all the views below.
     std::array<std::shared_ptr<const uint8_t>, 5> files;
     const int8_t* position;
@@ -82,12 +123,15 @@ struct Model {
     std::array<AcousticBlock, 24> encoder;
     std::array<DecoderBlock, 12> decoder;
     Norm encoderNorm, decoderNorm;
+
+private:
+    void bind();
 };
 
 void gelu(float* x, int n);
 void softmax(float* x, int n);
 
-Matrix features(Samples samples);
+Matrix features(const Parameters& parameters, Samples samples);
 Matrix encode(const Model& model, const Matrix& input);
 std::string decode(const Model& model, const Matrix& audio);
 std::string transcribe(const Model& model, Samples samples);
