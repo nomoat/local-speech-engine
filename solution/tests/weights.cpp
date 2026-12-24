@@ -1,10 +1,12 @@
 // Numerical checks against the independent row sums in the CPU shards.
 // For the packed decoder, also compare the NEON dot products with a scalar
 // matrix-vector product on dequantized embedding rows.
+#include "dot_product.h"
 #include "engine.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <numeric>
 #include <random>
@@ -13,10 +15,25 @@
 namespace {
 
 struct Check {
-    int layers = 0, rows = 0, groups = 0;
+    int layers = 0, rows = 0, groups = 0, pairs = 0;
     double largest = 0;
     std::vector<float> scratch;
     std::mt19937 random{8477};
+
+    // Run with every kernel this CPU has. The bits must not depend on it.
+    template <typename Run> asr::Matrix kernels(const asr::Matrix& initial, Run run) {
+        std::vector<asr::Matrix> results;
+        for (auto kernel : {asr::Kernel::neon, asr::Kernel::dot, asr::Kernel::matrix}) {
+            if (!asr::supports(kernel)) continue;
+            asr::requestedKernel = kernel;
+            results.push_back(initial);
+            run(results.back());
+            if (std::memcmp(results.back()[0], results.front()[0], initial.data.size() * sizeof(float)))
+                throw std::runtime_error("kernels disagree");
+        }
+        asr::requestedKernel = asr::Kernel::automatic;
+        return results.front();
+    }
 
     void sum(const float* data, int size, float expected) {
         double actual = std::accumulate(data, data + size, 0.);
@@ -32,22 +49,32 @@ struct Check {
         layer.expand(scratch.data());
         for (int i = 0; i < layer.out; ++i)
             sum(scratch.data() + size_t(i) * layer.in, layer.in, layer.sums[i]);
-        if (layer.bits != 4) return;
-        // Compare each row of the four-frame streaming kernel against the
-        // unpacked model. Include clamping and the final half-tile at 880.
+        // Compare each row of the streaming kernels against the unpacked
+        // model. Include clamping and the final half-tile at 880. The 8-bit
+        // kernel takes four rows and then single ones, and two of the layers
+        // have a separate step for each row.
         ++groups;
-        asr::Matrix x(4, layer.in), y(4, layer.out);
+        const int count = layer.bits == 4 ? 4 : 5;
+        asr::Matrix x(count, layer.in);
+        const float unit = layer.inputScale ? layer.inputScale : .01f;
         std::uniform_real_distribution<float> sample(-160.f, 160.f);
-        for (float& value : x.data) value = sample(random) * layer.inputScale;
-        for (float& value : y.data) value = .25f;
-        layer.add(x, y);
-        for (float& value : x.data) {
-            float q = std::nearbyint(value * (1.f / layer.inputScale));
-            value = std::clamp(q, -127.f, 127.f) * layer.inputScale;
+        for (int r = 0; r < count; ++r)
+            for (int i = 0; i < layer.in; ++i) x[r][i] = sample(random) * unit * (layer.inputScale ? 1 : r);
+        asr::Matrix initial(count, layer.out);
+        for (float& value : initial.data) value = .25f;
+        const auto y = kernels(initial, [&](asr::Matrix& result) { layer.add(x, result); });
+        for (int r = 0; r < count; ++r) {
+            float step = layer.inputScale;
+            if (!step) {
+                for (int i = 0; i < layer.in; ++i) step = std::max(step, std::abs(x[r][i]) / 127);
+                if (!step) continue;
+            }
+            for (int i = 0; i < layer.in; ++i)
+                x[r][i] = std::clamp(std::nearbyint(x[r][i] * (1.f / step)), -127.f, 127.f) * step;
         }
         for (int i = 0; i < layer.out; ++i) {
             const float* weight = scratch.data() + size_t(i) * layer.in;
-            for (int r = 0; r < 4; ++r) {
+            for (int r = 0; r < count; ++r) {
                 double expected = std::inner_product(x[r], x[r] + layer.in, weight, .25);
                 expected += layer.bias[i];
                 if (!(std::abs(expected - y[r][i]) < .0002 * (1 + std::abs(expected))))
@@ -59,9 +86,26 @@ struct Check {
     void operator()(const asr::PackedLinear& layer) {
         ++layers;
         std::uniform_real_distribution<float> sample(-1.f, 1.25f);
-        std::vector<float> x(layer.in), y(layer.out, .25f);
+        std::vector<float> x(layer.in);
         for (float& v : x) v = sample(random);
-        layer.vector(x.data(), y.data(), true);
+        asr::Matrix initial(1, layer.out);
+        for (float& v : initial.data) v = .25f;
+        const auto single = kernels(initial, [&](asr::Matrix& r) { layer.vector(x.data(), r[0], true); });
+        const auto& y = single.data;
+        if (layer.inputScale) {
+            // Two rows in one pass must equal two separate passes.
+            ++pairs;
+            asr::Matrix input(2, layer.in), first(2, layer.out), separate(1, layer.out);
+            for (int i = 0; i < layer.in; ++i) input[0][i] = sample(random);
+            std::copy(x.begin(), x.end(), input[1]);
+            for (float& v : first.data) v = .25f;
+            const auto both = kernels(first, [&](asr::Matrix& r) { layer.vectors(input[0], r[0], 2, true); });
+            for (float& v : separate.data) v = .25f;
+            layer.vector(input[0], separate[0], true);
+            if (std::memcmp(both[0], separate[0], layer.out * sizeof(float)) ||
+                std::memcmp(both[1], y.data(), layer.out * sizeof(float)))
+                throw std::runtime_error("paired decoder rows differ");
+        }
 
         float step = layer.inputScale;
         float zero = 0;
@@ -106,7 +150,7 @@ int main(int argc, char** argv) {
             for (auto layer : {&b.qkv, &b.attentionOut, &b.up, &b.down}) check(*layer);
         }
         check(m.tokens);
-        if (check.groups != 24 * 8) throw std::runtime_error("incomplete encoder coverage");
+        if (check.groups != 24 * 8 + 4 || check.pairs != 12 * 4) throw std::runtime_error("incomplete kernel coverage");
         std::cout << "Validated " << check.groups << " packed streaming projections. ";
         std::cout << "Checked " << check.layers << " projections and " << check.rows
                   << " rows. Largest absolute row-sum error " << check.largest << "\n";

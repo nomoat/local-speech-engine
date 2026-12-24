@@ -4,7 +4,7 @@
 
 #include <sys/sysctl.h>
 
-const char *lst_version(void) { return "LocalSpeechTrial/1.0.0 external-data"; }
+const char *lst_version(void) { return "LocalSpeechTrial/1.1.0 external-data"; }
 const char *lst_data_version(void) { return LST_DATA_VERSION; }
 const char *lst_data_origin(void) { return LST_DATA_ORIGIN; }
 int lst_file_count(void) { return (int)(sizeof(kFiles) / sizeof(kFiles[0])); }

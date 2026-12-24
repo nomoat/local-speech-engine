@@ -60,6 +60,31 @@ bool lst_recognizer_needs_boundary(const LSTRecognizer *recognizer);
 const char *lst_recognizer_finish(LSTRecognizer *recognizer);
 void lst_recognizer_close(LSTRecognizer *recognizer);
 
+// Measurements for test apps. Products never need these. The settings and the
+// profile are shared by the process: change them only while no recognizer runs.
+typedef enum { LST_KERNEL_AUTO = 0, LST_KERNEL_NEON, LST_KERNEL_SDOT, LST_KERNEL_I8MM } LSTKernel;
+// Pins the integer kernel, and 1, 2 or 4 threads for encoder projections. Zero
+// restores the automatic choice. Returns false, changing nothing, if this CPU
+// lacks the kernel or the thread count is invalid. All kernels give equal text.
+bool lst_test_route(LSTKernel kernel, int workers);
+
+typedef struct {
+    LSTKernel kernel; // In use now, never AUTO.
+    int workers;      // Pinned count, or the count while catching up (0: not yet measured).
+    // 160 ms groups, and how many of them found more audio waiting.
+    uint64_t groups, catch_up_groups;
+    // Decoder inputs, and passes over the weights. A pass takes one or two.
+    uint64_t decoder_rows, decoder_passes;
+    // Milliseconds on the calling thread. total is wall time and caller_cpu is
+    // CPU time. The others are wall time, do not overlap and leave out
+    // normalization, activations and the depthwise convolution.
+    double total, caller_cpu;
+    double features, frontend, projection, encoder_attention;
+    double decoder_projection, decoder_attention, head;
+} LSTProfile;
+void lst_profile_start(void); // Clears the counters.
+LSTProfile lst_profile_stop(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,7 +1,10 @@
 #include "LocalSpeechTrial.h"
+#include "dot_product.h"
+#include "profile.h"
 #include "streaming.h"
 #include "text.h"
 #include "vad.h"
+#include "worker_tuning.h"
 
 #include <algorithm>
 #include <cstring>
@@ -171,3 +174,46 @@ const char* lst_recognizer_finish(LSTRecognizer* ctx) {
 }
 
 void lst_recognizer_close(LSTRecognizer* ctx) { delete ctx; }
+
+static_assert(int(asr::Kernel::automatic) == LST_KERNEL_AUTO && int(asr::Kernel::neon) == LST_KERNEL_NEON &&
+              int(asr::Kernel::dot) == LST_KERNEL_SDOT && int(asr::Kernel::matrix) == LST_KERNEL_I8MM);
+
+bool lst_test_route(LSTKernel kernel, int workers) {
+    if (int(kernel) < LST_KERNEL_AUTO || int(kernel) > LST_KERNEL_I8MM) return false;
+    const auto choice = static_cast<asr::Kernel>(kernel);
+    if (!asr::supports(choice) || (workers != 0 && workers != 1 && workers != 2 && workers != 4)) return false;
+    asr::requestedKernel = choice;
+    asr::requestedWorkers = workers;
+    return true;
+}
+
+void lst_profile_start(void) {
+    asr::profile.enabled = false;
+    asr::profile.clear();
+    asr::profile.enabled = true;
+}
+
+LSTProfile lst_profile_stop(void) {
+    auto& p = asr::profile;
+    p.enabled = false;
+    const auto ms = [](const std::atomic<uint64_t>& value) { return double(value) / 1e6; };
+    const auto stage = [&](asr::Stage s) { return ms(p.stages[size_t(s)]); };
+    const int pinned = asr::requestedWorkers;
+    return {
+        .kernel = static_cast<LSTKernel>(asr::activeKernel()),
+        .workers = pinned ? pinned : asr::workerCount(),
+        .groups = p.groups,
+        .catch_up_groups = p.catchUpGroups,
+        .decoder_rows = p.decoderRows,
+        .decoder_passes = p.decoderPasses,
+        .total = ms(p.total),
+        .caller_cpu = ms(p.callerCPU),
+        .features = stage(asr::Stage::features),
+        .frontend = stage(asr::Stage::frontend),
+        .projection = stage(asr::Stage::projection),
+        .encoder_attention = stage(asr::Stage::encoderAttention),
+        .decoder_projection = stage(asr::Stage::decoderProjection),
+        .decoder_attention = stage(asr::Stage::decoderAttention),
+        .head = stage(asr::Stage::head),
+    };
+}

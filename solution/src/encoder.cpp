@@ -1,24 +1,27 @@
+#include "profile.h"
 #include "streaming.h"
 
 #include <Accelerate/Accelerate.h>
 #include <algorithm>
 #include <cassert>
 #include <cmath>
-#include <utility>
+#include <optional>
 #include <stdexcept>
+#include <utility>
 
 namespace asr {
 namespace {
 
 // 3x3 stride-two convolution with one zero cell of padding on each side.
-// Only materialize a strip of the patch matrix at a time.
-Matrix subsample(const Matrix& x, int width, int channels, const Linear& weights) {
+// Only materialize a strip of the patch matrix at a time. The first skip time
+// steps of the result stay zero.
+Matrix subsample(const Matrix& x, int width, int channels, const Linear& weights, int skip) {
     int height = x.rows / width;
     int stride = std::max(4, channels);
     int outWidth = width / 2;
     Matrix y(height / 2 * outWidth, 256);
     constexpr int strip = 2048;
-    for (int start = 0; start < y.rows; start += strip) {
+    for (int start = skip * outWidth; start < y.rows; start += strip) {
         int count = std::min(strip, y.rows - start);
         Matrix patches(count, 9 * stride);
         for (int i = 0; i < count; ++i) {
@@ -36,15 +39,18 @@ Matrix subsample(const Matrix& x, int width, int channels, const Linear& weights
     return y;
 }
 
-Matrix frontend(const Model& m, const Matrix& input) {
+// Drop the first skip acoustic rows without computing them. A skipped row of
+// the second convolution is the only one that reads row 0 of the first.
+Matrix frontend(const Model& m, const Matrix& input, int skip = 0) {
+    Timer timer(Stage::frontend);
     Matrix x = input;
     x.rows *= kBands;
     x.cols = 1;
-    x = subsample(x, kBands, 1, m.conv1);
-    x = subsample(x, kBands / 2, 256, m.conv2);
+    x = subsample(x, kBands, 1, m.conv1, skip);
+    x = subsample(x, kBands / 2, 256, m.conv2, skip);
     // The projection consumes channels first, then 20 frequency cells.
-    Matrix flat(input.rows / 4, 256 * 20);
-    for (int t = 0; t < flat.rows; ++t) vDSP_mtrans(x[t * 20], 1, flat[t], 1, 256, 20);
+    Matrix flat(input.rows / 4 - skip, 256 * 20);
+    for (int t = 0; t < flat.rows; ++t) vDSP_mtrans(x[(t + skip) * 20], 1, flat[t], 1, 256, 20);
     return m.convOut(std::move(flat));
 }
 
@@ -66,14 +72,13 @@ void rotate(float* x, const float* cosines, const float* sines) {
 }
 
 void attend(Matrix& x, const AcousticBlock& b, const float* rotary,
-            std::vector<float>* history = nullptr) {
+            float* history = nullptr, int previous = 0) {
     const int n = x.rows;
-    const int previous = history ? int(history->size() / (2 * kHidden)) : 0;
     const int total = previous + n;
     assert(n % 4 == 0 && total <= 8192);
     Matrix qkv = b.qkv(b.beforeAttention(x));
     Matrix result(n, kHidden), scores(n, total);
-    if (history) history->resize(size_t(total) * 2 * kHidden);
+    std::optional<Timer> timer(std::in_place, Stage::encoderAttention);
     for (int head = 0; head < 8; ++head) {
         float* q = qkv[0] + head * 128;
         float* k = q + kHidden;
@@ -88,15 +93,16 @@ void attend(Matrix& x, const AcousticBlock& b, const float* rotary,
         if (history) {
             // Old keys are already rotated with their absolute positions.
             // Only append this group's keys and values. Queries are ephemeral.
-            stride = 2 * kHidden;
-            float* base = history->data() + head * 128;
+            stride = 128;
+            constexpr size_t block = size_t(AcousticState::kRows) * 128;
+            float* keys = history + 2 * head * block;
+            float* values = keys + block;
             for (int i = 0; i < n; ++i) {
-                float* row = base + (previous + i) * stride;
-                std::copy_n(k + i * qkv.cols, 128, row);
-                std::copy_n(v + i * qkv.cols, 128, row + kHidden);
+                std::copy_n(k + i * qkv.cols, 128, keys + (previous + i) * stride);
+                std::copy_n(v + i * qkv.cols, 128, values + (previous + i) * stride);
             }
-            k = base;
-            v = base + kHidden;
+            k = keys;
+            v = values;
         }
         cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, n, total, 128, 1.f / std::sqrt(110.f), q,
                     qkv.cols, k, stride, 0, scores[0], total);
@@ -108,6 +114,7 @@ void attend(Matrix& x, const AcousticBlock& b, const float* rotary,
         cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, n, 128, total, 1, scores[0], total, v,
                     stride, 0, result[0] + head * 128, kHidden);
     }
+    timer.reset();
     b.attentionOut.add(std::move(result), x);
 }
 
@@ -143,7 +150,10 @@ Matrix transform(const Model& m, Matrix x, AcousticState* state) {
     size_t layer = 0;
     for (const auto& b : m.encoder) {
         feedForward(x, b.beforeFF, b.up, b.down);
-        attend(x, b, m.rotary, state ? &state->kv[layer++] : nullptr);
+        if (state)
+            attend(x, b, m.rotary, state->history[layer++].get(), state->rows - x.rows);
+        else
+            attend(x, b, m.rotary);
         convolve(x, b);
         feedForward(x, b.beforeFF2, b.up2, b.down2);
         for (int i = 0; i < x.rows; ++i) b.final.apply(x[i], x[i]);
@@ -151,6 +161,7 @@ Matrix transform(const Model& m, Matrix x, AcousticState* state) {
     for (int i = 0; i < x.rows; ++i) m.encoderNorm.apply(x[i], x[i]);
     x.rows /= 4;
     x.cols *= 4;
+    Timer timer(Stage::frontend);
     return m.audio(std::move(x));
 }
 
@@ -162,20 +173,20 @@ Matrix encode(const Model& m, const Matrix& input) {
 
 Matrix encodeNext(const Model& m, AcousticState& state, const Matrix& frames) {
     if (frames.rows <= 0 || frames.rows % 16 || frames.cols != kBands ||
-        state.rows + frames.rows / 4 > 8192)
+        state.rows + frames.rows / 4 > AcousticState::kRows)
         throw std::runtime_error("invalid encoder stream length");
+    for (auto& layer : state.history) {
+        if (!layer) layer.reset(new float[size_t(AcousticState::kRows) * 2 * kHidden]);
+    }
     // Two 3x3 stride-two convolutions see feature rows 4t-3 through 4t+3.
-    // Prepend four real frames for alignment, then discard the overlap row.
-    Matrix x(frames.rows / 4, kAcoustic);
-    if (!state.rows) {
-        x = frontend(m, frames);
-    } else {
-        Matrix strip(frames.rows + 4, kBands);
+    // Prepend four real frames for alignment, then skip the overlap row.
+    const bool overlap = state.rows != 0;
+    Matrix strip(overlap ? frames.rows + 4 : 0, kBands);
+    if (overlap) {
         std::copy(state.left.begin(), state.left.end(), strip[0]);
         std::copy(frames.data.begin(), frames.data.end(), strip[4]);
-        auto padded = frontend(m, strip);
-        std::copy_n(padded[1], x.data.size(), x[0]);
     }
+    Matrix x = frontend(m, overlap ? strip : frames, overlap);
     std::copy_n(frames[frames.rows - 4], state.left.size(), state.left.begin());
     state.rows += x.rows;
     return transform(m, std::move(x), &state);

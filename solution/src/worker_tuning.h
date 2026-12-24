@@ -9,7 +9,7 @@
 
 namespace asr {
 
-// The first streaming group has 48 projections of the same shape. Time a
+// A streaming group has 48 projections of the same shape. Time a
 // balanced subset of the work we actually needed to do, then keep the fastest
 // median for the process. No microphone data, synthetic work or profiles stored.
 #if defined(VOICEASR_RUNTIME_CPU)
@@ -38,8 +38,25 @@ struct WorkerTuning {
 };
 
 inline int workerCount() { return selectedWorkers.load(std::memory_order_relaxed); }
+
+// Splitting a projection shortens a step but costs extra CPU time to wake and
+// join the helpers. Use them only while audio is waiting. Stream sets this on
+// its own thread for the duration of a group.
+inline thread_local bool catchingUp = false;
+
+// Tests can pin 1, 2 or 4 workers. Zero selects the policy above.
+inline std::atomic<int> requestedWorkers{0};
+
+// Zero means that the fastest count has not been measured yet.
+inline int projectionWorkers() {
+    const int pinned = requestedWorkers.load(std::memory_order_relaxed);
+    if (pinned) return pinned;
+    return catchingUp ? workerCount() : 1;
+}
 #else
+inline thread_local bool catchingUp = false;
 inline int workerCount() { return 4; }
+inline int projectionWorkers() { return workerCount(); }
 #endif
 
 } // namespace asr

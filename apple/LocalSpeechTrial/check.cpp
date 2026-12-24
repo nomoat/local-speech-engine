@@ -185,6 +185,43 @@ int main(int argc, char** argv) try {
         model = open(data);
     }
 
+    // Every kernel and thread count must give the same interim and final text.
+    require(!lst_test_route(LST_KERNEL_AUTO, 3) && !lst_test_route(LSTKernel(9), 0), "invalid route accepted");
+    std::vector<std::string> reference;
+    int routes = 0;
+    for (int kernel = LST_KERNEL_NEON; kernel <= LST_KERNEL_I8MM; ++kernel) {
+        for (int workers : {1, 2, 4, 0}) {
+            if (!lst_test_route(LSTKernel(kernel), workers)) continue;
+            Recognizer recognizer(lst_recognizer_open(model.get()), lst_recognizer_close);
+            require(bool(recognizer), "recognizer failed");
+            std::vector<std::string> outputs;
+            lst_profile_start();
+            for (int n = 1; n <= 3; ++n) {
+                const auto pcm = values<int16_t>(samples / ("public_0" + std::to_string(n) + ".pcm"));
+                for (size_t offset = 0; offset < pcm.size(); offset += 512) {
+                    const char* delta = lst_recognizer_push(recognizer.get(), pcm.data() + offset, std::min(size_t(512), pcm.size() - offset));
+                    require(delta, "route push failed");
+                    outputs.emplace_back(delta);
+                }
+                const char* tail = lst_recognizer_finish(recognizer.get());
+                require(tail, "route finish failed");
+                outputs.emplace_back(tail);
+            }
+            const auto profile = lst_profile_stop();
+            require(profile.kernel == kernel && profile.groups > 0, "wrong route profile");
+            require(workers == 0 || profile.workers == workers, "wrong thread count");
+            require(profile.decoder_passes < profile.decoder_rows, "blank inputs were not combined");
+            if (reference.empty()) reference = outputs;
+            require(outputs == reference, "routes give different text");
+            std::cout << "Route kernel " << kernel << ", workers " << workers << ": " << profile.total / double(profile.groups)
+                      << " ms per group (frontend " << profile.frontend << ", projection " << profile.projection
+                      << ", attention " << profile.encoder_attention << ", decoder " << profile.decoder_projection << " + "
+                      << profile.decoder_attention << ", head " << profile.head << " ms in total)\n";
+            ++routes;
+        }
+    }
+    require(routes >= 4 && lst_test_route(LST_KERNEL_AUTO, 0), "no route available");
+
     // The library never cuts by itself, and reports when the caller must.
     Recognizer recognizer(lst_recognizer_open(model.get()), lst_recognizer_close);
     const Samples second(16000);

@@ -22,7 +22,7 @@ Each projection has a bias vector, a vector of weight row sums padded to 32 outp
 - A 4-bit byte holds the earlier coefficient in its low nibble. The real coefficient is `(code − 8) × scale`.
 - An 8-bit coefficient is a signed byte. Its real value is `code × scale`.
 
-The encoder expands one projection at a time for Accelerate matrix multiplication. The decoder repeatedly visits the same weights, so it uses NEON signed dot products directly on packed tiles. For an input byte vector q with zero point z and step s, each output is
+Streaming reads the packed tiles directly with integer dot products (`src/packed.cpp`). The low nibbles of a tile hold the even inputs and the high nibbles the odd ones, so the kernels split the activations in the same way instead of interleaving every weight. I8MM, SDOT and plain NEON versions give the same integers. File mode expands one 4-bit encoder projection at a time for Accelerate matrix multiplication. The 8-bit layers use the packed kernel in both modes. For an input byte vector q with zero point z and step s, each output is
 
 ```text
 bias + s × weight_scale × (sum(q × code) − 8 × sum(q)) − s × z × weight_row_sum
@@ -41,9 +41,9 @@ The implementation uses floating-point attention, a tanh approximation to GELU a
 
 ## Incremental inference
 
-In pipe mode the frontend waits for the first 2,800 samples, then advances by 2,560 samples. It retains the 240 samples needed by overlapping FFT windows. The two strided convolutions see three earlier feature frames. The frontend prepends four cached frames to align the strides, then discards the extra row.
+In pipe mode the frontend waits for the first 2,800 samples, then advances by 2,560 samples. It retains the 240 samples needed by overlapping FFT windows. The two strided convolutions see three earlier feature frames. The frontend prepends four cached frames to align the strides and skips the extra row.
 
-Each of the 24 encoder blocks stores its rotated keys and values. It evaluates four new acoustic rows at a time. The four rows share each packed 4-bit weight tile through NEON dot products, avoiding an expansion of the full encoder at every step. Each attention head reads the accumulated history and the current group. The decoder keeps its position, keys and values across steps. It advances the blank embedding between groups. Partial UTF-8 pieces stay in the decoder until the bytes form a character.
+Each of the 24 encoder blocks stores its rotated keys and values, contiguous for each head. It evaluates four new acoustic rows at a time. The four rows share each packed 4-bit weight tile through NEON dot products, avoiding an expansion of the full encoder at every step. Each attention head reads the accumulated history and the current group. The decoder keeps its position, keys and values across steps. A blank between groups only adds to the history, so the decoder holds it and processes it together with the next audio embedding. The two rows share one pass over the weights and give the same values as two steps. Partial UTF-8 pieces stay in the decoder until the bytes form a character.
 
 The stream does not wait for a whole utterance to estimate a gain or trim its edges. At an utterance boundary it processes the remaining samples and six padded groups to emit trailing tokens. It then clears both histories and continues using the loaded model. Different silence, gain and rounding near a token tie can cause file and streaming modes to differ.
 

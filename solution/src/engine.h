@@ -77,7 +77,9 @@ struct PackedLinear {
     const uint8_t* tiles;
     float inputScale;
     void embedding(int token, float* dst) const;
-    void vector(const float* x, float* y, bool residual = false) const;
+    // One row, or two that share a single pass over the weights.
+    void vectors(const float* x, float* y, int rows, bool residual = false) const;
+    void vector(const float* x, float* y, bool residual = false) const { vectors(x, y, 1, residual); }
 };
 
 struct AcousticBlock {
