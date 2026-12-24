@@ -41,8 +41,9 @@ private:
     std::unique_ptr<Impl> impl;
 };
 
-// Compiles every package on this machine and copies the manifest. Returns the
-// time for each one in milliseconds.
+// Compiles every package on this machine and copies the manifest. The output
+// must not exist and appears only when it is complete. Returns the time for each
+// one in milliseconds. Blocks the caller, and refuses the main thread on iOS.
 std::vector<double> compileSegments(const std::string& packages, const std::string& output);
 
 // JSON with the devices that Core ML supports and prefers for each operation.

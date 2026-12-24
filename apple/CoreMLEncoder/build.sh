@@ -21,7 +21,7 @@ for platform in macosx iphoneos; do
     xcrun --sdk "$platform" clang -target "$target" -std=c17 -Os -Wall -Wextra \
         -I"$tmp" -I"$sdk" -c "$sdk/manifest.c" -o "$tmp/$platform/manifest.o"
     sources=("$root"/solution/src/{decoder,encoder,features,math,model,packed}.cpp "$root/vad/native/vad.cpp"
-        "$sdk/LocalSpeechTrial.cpp" "$here/CoreMLSegments.mm")
+        "$sdk/LocalSpeechTrial.cpp" "$here/CoreMLSegments.mm" "$here/PackageRestore.mm")
     if [ "$platform" = macosx ]; then sources+=("$here/main.mm"); fi
     for src in "${sources[@]}"; do
         name=$(basename "$src")

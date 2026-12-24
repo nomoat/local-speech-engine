@@ -2,7 +2,7 @@
 
 This runs the real 24-block streaming encoder through Core ML, to find out whether the Apple Neural Engine (ANE) suits it. It is not part of a product. The product SDK builds do not define `ASR_SEGMENT_EXPERIMENT` and contain none of this code.
 
-**Status: the tool and the iOS library build. The export awaits verification. There are no speed, energy, accuracy or ANE results.**
+**Status: experiment only.** Commit `d282c18` ran on one M5 Pro Mac, and a trace showed Neural Engine activity for all 25 segments. Results for iPhone, energy and battery do not exist. The small supplement below is newer than those measurements and is not verified yet.
 
 ## Design
 
@@ -30,7 +30,7 @@ Needs an Apple Silicon Mac with macOS 15 or later, and Python with `coremltools`
 
 ```sh
 ./apple/CoreMLEncoder/build.sh "$OUT/bin"
-"$PYTHON" apple/CoreMLEncoder/export.py "$DATA" "$OUT/int4"
+"$PYTHON" apple/CoreMLEncoder/export.py "$DATA" "$OUT/int4" --norm layer_norm
 "$OUT/bin/coreml-asr" compile "$OUT/int4" "$OUT/int4-compiled"
 "$OUT/bin/coreml-asr" plan "$OUT/int4-compiled" ane > "$OUT/int4-plan.json"
 "$OUT/bin/coreml-asr" compare "$DATA" "$OUT/int4-compiled" cpu "$PCM" 10
@@ -40,13 +40,41 @@ Needs an Apple Silicon Mac with macOS 15 or later, and Python with `coremltools`
 
 Input is headerless 16 kHz mono PCM16, read in 32 ms blocks. The tool applies the VAD segmentation of the Impo trial, including its 20 and 30 second limits, so long recordings work.
 
-Other variants to export if the first one is inaccurate or does not run on the ANE:
+`--norm layer_norm` is the preferred variant: on the Mac it gave the same text as the default with fewer operations. Other variants:
 
 | Options | Question it answers |
 |---|---|
 | `--activations float16` | Do the quantize operations prevent ANE use? |
 | `--weights float16 --activations float16` | Is 4-bit weight expansion the problem? Much larger files. |
-| `--norm layer_norm` | Is the built-in normalization supported or faster? |
+| no `--norm` (the default, `composed`) | Does the built-in normalization cause a difference? |
+
+## Small supplement
+
+A complete int4 export has about 195 MiB, but its 192 matrices are the bytes of the installed data files in another order. `pack.py` replaces them with their positions. The device rebuilds the packages from the eight files and the supplement, byte for byte, and then uses the normal Core ML compiler.
+
+```sh
+"$PYTHON" apple/CoreMLEncoder/pack.py "$DATA" "$OUT/int4" "$OUT/int4.supplement"   # prints its SHA-256
+"$OUT/bin/coreml-asr" restore "$DATA" "$OUT/int4.supplement" "$SHA256" "$OUT/restored"
+diff -r "$OUT/int4" "$OUT/restored"
+"$OUT/bin/coreml-asr" compile "$OUT/restored" "$OUT/restored-compiled"
+```
+
+- `pack.py` reads an existing export, because each export has new identifiers. It accepts every variant with int4 weights. It stops if a matrix does not occur exactly once, or if the result exceeds 5 MiB.
+- `restore` checks the supplement, the eight data files and every rebuilt file. A failure removes its own temporary folder and leaves no output. It never replaces an existing folder.
+- The expected SHA-256 must come from something the app already trusts, such as a constant in the signed app. The digests inside the supplement detect damage only.
+- If the process is killed, a `<output>.partial-*` folder can remain. Use a parent folder that belongs to this feature, and delete such folders when no restore or compile is running.
+
+These costs are separate:
+
+| Cost | When | Where to read it |
+|---|---|---|
+| Download | Once | `supplementBytes` |
+| Restore | Once: hashing, about 195 MiB of writes | `restore`: `verifyMs`, `assembleMs`, `writeMs`, `memory` |
+| Compile | Once | `compile`: `wallMs`, `compiledBytes` |
+| First load | After compiling, can include work by the system | `run`: `load` |
+| Runtime memory | While loaded | `run`: `memory` |
+
+The supplement reduces the download, not the storage: the compiled models still need their own space, and the CPU engine still needs the eight files. The restored packages can be deleted after compiling.
 
 ## What the numbers mean
 
@@ -60,9 +88,9 @@ Other variants to export if the first one is inaccurate or does not run on the A
 
 ## Confirm the device
 
-Attach to a `realtime` run with several passes:
+Trace a `realtime` run with several passes, and a `cpu` run as a control:
 
-1. In Instruments, use the Core ML template and add the Neural Engine instrument. Check that the predictions of `segment_00` to `segment_24` line up with Neural Engine activity, and look for CPU or GPU intervals inside them.
+1. In Instruments, use the Core ML template and add the Neural Engine instrument. On the Mac, the table `ane-hw-intervals` named `segment_00` to `segment_24`, while the Core ML signpost tables were empty. The control must have no such intervals.
 2. `sudo powermetrics --samplers cpu_power,gpu_power,ane_power -i 1000` shows ANE power. Compare `ane`, `cpu` and an idle period.
 3. Record the CPU time of `aned` before and after a run.
 
@@ -70,7 +98,7 @@ Report ANE use only if a trace shows it for these models.
 
 ## iPhone
 
-`build.sh` also builds `libCoreMLEncoderExperiment.a` for iOS 18. It has the SDK functions, `CoreMLSegments` and `openSegmentRecognizer`. It exists to prove that the code builds for a device. Do not link it with the product SDK, because the symbols collide. A test app must supply the compiled models.
+`build.sh` also builds `libCoreMLEncoderExperiment.a` for iOS 18. It has the SDK functions, `CoreMLSegments`, `openSegmentRecognizer` and `restorePackages`. It exists to prove that the code builds for a device. Do not link it with the product SDK, because the symbols collide. A test app calls `restorePackages`, then `compileSegments`, on a background queue. Both refuse the main thread. The app chooses the folder and excludes it from backup.
 
 ## Next steps, depending on the results
 

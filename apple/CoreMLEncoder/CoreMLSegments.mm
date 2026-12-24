@@ -1,8 +1,10 @@
 #include "CoreMLSegments.h"
+#include "StagedFolder.h"
 
 #import <CoreML/CoreML.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
+#include <TargetConditionals.h>
 #include <arm_neon.h>
 
 #include <chrono>
@@ -290,33 +292,39 @@ CoreMLSegments::Stats CoreMLSegments::takeStats() { return std::exchange(impl->s
 
 std::vector<double> compileSegments(const std::string& packages, const std::string& output) {
     @autoreleasepool {
+#if TARGET_OS_IPHONE
+        if (NSThread.isMainThread) throw std::runtime_error("compile packages on a background thread");
+#endif
         readManifest(packages);
+        StagedFolder folder(output);
         NSFileManager* files = NSFileManager.defaultManager;
-        NSError* error = nil;
-        if ([files fileExistsAtPath:@(output.c_str())]) throw std::runtime_error("the output folder already exists");
-        if (![files createDirectoryAtPath:@(output.c_str()) withIntermediateDirectories:YES attributes:nil error:&error])
-            throw std::runtime_error("cannot create the output folder: " + text(error));
         std::vector<double> times;
         for (int i = 0; i < kSegments; ++i) {
-            __block NSURL* compiled = nil;
-            __block NSError* failure = nil;
-            const auto done = dispatch_semaphore_create(0);
-            const auto start = Clock::now();
-            [MLModel compileModelAtURL:fileURL(packages + "/" + segmentName(i) + ".mlpackage")
-                     completionHandler:^(NSURL* url, NSError* reason) {
-                         compiled = url;
-                         failure = reason;
-                         dispatch_semaphore_signal(done);
-                     }];
-            dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-            if (!compiled) throw std::runtime_error("cannot compile " + segmentName(i) + ": " + text(failure));
-            times.push_back(since(start));
-            if (![files moveItemAtURL:compiled toURL:fileURL(output + "/" + segmentName(i) + ".mlmodelc") error:&error])
-                throw std::runtime_error("cannot store " + segmentName(i) + ": " + text(error));
+            @autoreleasepool {
+                __block NSURL* compiled = nil;
+                __block NSError* failure = nil;
+                const auto done = dispatch_semaphore_create(0);
+                const auto start = Clock::now();
+                [MLModel compileModelAtURL:fileURL(packages + "/" + segmentName(i) + ".mlpackage")
+                         completionHandler:^(NSURL* url, NSError* reason) {
+                             compiled = url;
+                             failure = reason;
+                             dispatch_semaphore_signal(done);
+                         }];
+                dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+                if (!compiled) throw std::runtime_error("cannot compile " + segmentName(i) + ": " + text(failure));
+                times.push_back(since(start));
+                NSError* error = nil;
+                if (![files moveItemAtURL:compiled toURL:fileURL(folder.path() + "/" + segmentName(i) + ".mlmodelc") error:&error]) {
+                    [files removeItemAtURL:compiled error:nil];
+                    throw std::runtime_error("cannot store " + segmentName(i) + ": " + text(error));
+                }
+            }
         }
-        // Last, so that an incomplete folder is never accepted.
-        if (![files copyItemAtURL:fileURL(packages + "/manifest.json") toURL:fileURL(output + "/manifest.json") error:&error])
+        NSError* error = nil;
+        if (![files copyItemAtURL:fileURL(packages + "/manifest.json") toURL:fileURL(folder.path() + "/manifest.json") error:&error])
             throw std::runtime_error("cannot copy the manifest: " + text(error));
+        folder.commit();
         return times;
     }
 }

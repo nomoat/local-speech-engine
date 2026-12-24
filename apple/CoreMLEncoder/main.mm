@@ -1,5 +1,6 @@
 // Command line experiment. Runs the whole recognizer over PCM and prints JSON.
 //
+//   coreml-asr restore <data> <supplement> <expected SHA-256> <new packages folder>
 //   coreml-asr compile <packages> <new compiled folder>
 //   coreml-asr plan <compiled> <cpu|ane|all|gpu>
 //   coreml-asr compare <data> <compiled> <cpu|ane|all|gpu> <pcm> [seconds]
@@ -9,6 +10,7 @@
 // the segment interface. The other routes name the Core ML compute units that
 // were allowed, which does not prove where the work ran.
 #include "CoreMLSegments.h"
+#include "PackageRestore.h"
 #include "SegmentRecognizer.h"
 
 #import <Foundation/Foundation.h>
@@ -74,6 +76,15 @@ double percentile(std::vector<float> values, double p) {
 NSDictionary* summary(const std::vector<float>& values) {
     return @{@"count" : @(values.size()), @"p50" : @(percentile(values, .5)), @"p95" : @(percentile(values, .95)),
              @"max" : @(percentile(values, 1))};
+}
+int64_t folderBytes(const std::string& path) {
+    int64_t total = 0;
+    for (NSURL* url in [NSFileManager.defaultManager enumeratorAtURL:[NSURL fileURLWithPath:@(path.c_str())]
+                                          includingPropertiesForKeys:@[ NSURLFileSizeKey ] options:0 errorHandler:nil]) {
+        NSNumber* size = nil;
+        if ([url getResourceValue:&size forKey:NSURLFileSizeKey error:nil]) total += size.longLongValue;
+    }
+    return total;
 }
 NSArray* numbers(const std::vector<double>& values) {
     NSMutableArray* result = [NSMutableArray new];
@@ -447,11 +458,25 @@ int main(int argc, char** argv) {
     @autoreleasepool {
         const std::vector<std::string> args(argv + 1, argv + argc);
         try {
+            if (args.size() == 5 && args[0] == "restore") {
+                NSDictionary* before = memory();
+                const double cpu = processCPU();
+                const auto start = Clock::now();
+                const auto r = restorePackages(args[1], args[2], args[3], args[4]);
+                print(@{@"kind" : @"restore", @"wallMs" : @(ms(Clock::now() - start)), @"processCPUMs" : @(processCPU() - cpu),
+                        @"verifyMs" : @(r.verifyMs), @"assembleMs" : @(r.assembleMs), @"writeMs" : @(r.writeMs),
+                        @"supplementBytes" : @(r.supplementBytes), @"restoredBytes" : @(r.restoredBytes), @"reusedBytes" : @(r.reusedBytes),
+                        @"files" : @(r.files), @"matrices" : @(r.matrices), @"memoryAtStart" : before, @"memory" : memory()});
+                return 0;
+            }
             if (args.size() == 3 && args[0] == "compile") {
+                NSDictionary* before = memory();
                 const auto times = compileSegments(args[1], args[2]);
                 double total = 0;
                 for (double t : times) total += t;
-                print(@{@"kind" : @"compile", @"wallMs" : @(total), @"eachMs" : numbers(times)});
+                print(@{@"kind" : @"compile", @"wallMs" : @(total), @"eachMs" : numbers(times),
+                        @"packageBytes" : @(folderBytes(args[1])), @"compiledBytes" : @(folderBytes(args[2])),
+                        @"memoryAtStart" : before, @"memory" : memory()});
                 return 0;
             }
             if (args.size() == 3 && args[0] == "plan") {
@@ -463,7 +488,7 @@ int main(int argc, char** argv) {
             if ((args.size() == 6 || args.size() == 7) && args[0] == "run" && (args[5] == "realtime" || args[5] == "fast"))
                 return run(args[1], args[2], args[3], readPCM(args[4]), args[5] == "realtime",
                            args.size() == 7 ? std::clamp(std::stoi(args[6]), 1, 100) : 1);
-            std::cerr << "usage: coreml-asr compile|plan|compare|run ... (see apple/CoreMLEncoder/README.md)\n";
+            std::cerr << "usage: coreml-asr restore|compile|plan|compare|run ... (see apple/CoreMLEncoder/README.md)\n";
             return 2;
         } catch (const std::exception& error) {
             std::cerr << "coreml-asr: " << error.what() << '\n';

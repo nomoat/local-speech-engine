@@ -49,6 +49,7 @@ class Layout:
         for i, used in enumerate(self.cursor):
             if SHARD - used >= size:
                 self.cursor[i] += size
+                self.taken = i, used
                 return self.shards[i][used:used + size]
         raise SystemExit("Invalid weight layout")
 
@@ -67,6 +68,7 @@ class Layout:
         tiles = (outputs + 31) // 32
         bias, sums = self.floats(outputs), self.floats(tiles * 32)
         raw = self.take(tiles * 32 * (inputs // 2 + 8)).reshape(tiles, -1)
+        shard, offset = self.taken
         packed = raw[:, :16 * inputs].reshape(tiles, inputs // 4, 32, 2)
         # Low nibble first. The stored code is the coefficient plus eight.
         codes = np.stack([packed & 15, packed >> 4], axis=-1).reshape(tiles, inputs // 4, 32, 4)
@@ -79,7 +81,7 @@ class Layout:
         if not error.max() < 1e-3:
             raise SystemExit("Weight row sum mismatch")
         self.matrices += 1
-        return Record(codes=codes, scale=scale, bias=bias, step=float(step))
+        return Record(codes=codes, scale=scale, bias=bias, step=float(step), shard=shard, offset=offset)
 
     def read(self):
         self.take(2048 * HIDDEN), self.take(32), self.floats(2048), self.floats(2048), self.take(64)
