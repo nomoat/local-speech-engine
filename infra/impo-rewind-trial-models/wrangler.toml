@@ -1,0 +1,17 @@
+name = "impo-rewind-trial-models"
+main = "worker.mjs"
+compatibility_date = "2026-04-01"
+workers_dev = true
+preview_urls = false
+logpush = false
+
+[observability]
+enabled = false
+
+[[r2_buckets]]
+binding = "MODELS"
+bucket_name = "voiceime-models"
+
+[[r2_buckets]]
+binding = "TRIAL"
+bucket_name = "impo-rewind-trial-data"

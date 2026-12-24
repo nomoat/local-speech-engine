@@ -1,0 +1,62 @@
+{
+  "version": "v1",
+  "origin": "https://models.example.invalid",
+  "files": [
+    {
+      "name": "parameters.bin",
+      "path": "v1/parameters.bin",
+      "bucket": "TRIAL",
+      "bytes": 1608,
+      "sha256": "5e062a0ec0cf900cfaef2b94e0a2668f1b231f123b564b0e567b9d6ca33490e6"
+    },
+    {
+      "name": "vocab.bin",
+      "path": "v1/vocab.bin",
+      "bucket": "TRIAL",
+      "bytes": 520327,
+      "sha256": "61aef701c9871ef5605362943f3d4a73b2a4409cd280086b1a7999cf974baf53"
+    },
+    {
+      "name": "vad.safetensors",
+      "path": "v1/vad.safetensors",
+      "bucket": "TRIAL",
+      "bytes": 1144924,
+      "sha256": "c00d039c310db7861994268c8349486d2a872ad5751376a959b75f3c3899b4b9"
+    },
+    {
+      "name": "0_0_0_0_0.static",
+      "path": "v1.0.0/cpu/0_0_0_0_0.static",
+      "bucket": "MODELS",
+      "bytes": 67108864,
+      "sha256": "12fab8fc44e716d731fef95672bfc11fad914e37c0ff769801236937f5d900fe"
+    },
+    {
+      "name": "0_0_0_0_1.static",
+      "path": "v1.0.0/cpu/0_0_0_0_1.static",
+      "bucket": "MODELS",
+      "bytes": 67108864,
+      "sha256": "fbd938241236dc973553f8602f7d1359d7ef0454cfd155199755d02a4192c01b"
+    },
+    {
+      "name": "0_0_0_0_2.static",
+      "path": "v1.0.0/cpu/0_0_0_0_2.static",
+      "bucket": "MODELS",
+      "bytes": 67108864,
+      "sha256": "2049aa0a4366a46865ff8850ab634652d22c91e805e1ee0e8308ce52cd8979b3"
+    },
+    {
+      "name": "0_0_0_0_3.static",
+      "path": "v1.0.0/cpu/0_0_0_0_3.static",
+      "bucket": "MODELS",
+      "bytes": 67108864,
+      "sha256": "68deb9b67c02641f89364d227ba2356592ea4cdd8abe7f18be80c541296af808"
+    },
+    {
+      "name": "0_0_0_0_4.static",
+      "path": "v1.0.0/cpu/0_0_0_0_4.static",
+      "bucket": "MODELS",
+      "bytes": 67108864,
+      "sha256": "b5552ef1bbb87641e8f80240cdcab95e99b798af61ca14e56aa651cde171258a"
+    }
+  ]
+}
