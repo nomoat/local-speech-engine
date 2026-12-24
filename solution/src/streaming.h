@@ -4,6 +4,26 @@
 
 namespace asr {
 
+#ifdef ASR_SEGMENT_EXPERIMENT
+// Runs the encoder between attention steps somewhere else. Products do not
+// define this macro, so their build has no trace of it. Each 160 ms group calls
+// begin, run for every segment in order, and end. Segment k finishes block k - 1
+// from its attention result (4 x 1024) and starts block k up to its query, key
+// and value rows (4 x 3072). The first segment has no attention input and the
+// last one has no output. Report a failure by throwing. Never substitute
+// results, because the caller must know which engine produced the text.
+struct EncoderSegments {
+    static constexpr int kCount = 25;
+    virtual ~EncoderSegments() = default;
+    virtual void begin(const Matrix& x) = 0; // 4 x 880
+    virtual void run(int segment, const Matrix* attention, Matrix* qkv) = 0;
+    virtual void end(Matrix& x) = 0; // After the last normalization.
+};
+
+// The same segments on the CPU engine, as a reference.
+std::unique_ptr<EncoderSegments> nativeSegments(const Model& model);
+#endif
+
 // The acoustic transformer sees the current four rows and all earlier
 // groups. Each group covers 16 feature frames, or 160 ms of new audio.
 struct AcousticState {
@@ -14,6 +34,9 @@ struct AcousticState {
     // [head][key or value][row][128]. Pages are only used once written.
     std::array<std::unique_ptr<float[]>, 24> history;
     std::array<float, 4 * kBands> left{};
+#ifdef ASR_SEGMENT_EXPERIMENT
+    EncoderSegments* segments = nullptr;
+#endif
     void reset() {
         rows = 0;
     }
@@ -30,6 +53,10 @@ class Stream {
 
 public:
     explicit Stream(const Model& model);
+#ifdef ASR_SEGMENT_EXPERIMENT
+    // Call between utterances. The segments must outlive the stream.
+    void use(EncoderSegments* segments);
+#endif
     ~Stream();
     const std::string& push(Samples samples);
     std::string finish();

@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
-#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -71,14 +70,13 @@ void rotate(float* x, const float* cosines, const float* sines) {
     std::fill_n(x + 119, 9, 0.f);
 }
 
-void attend(Matrix& x, const AcousticBlock& b, const float* rotary,
-            float* history = nullptr, int previous = 0) {
-    const int n = x.rows;
+// Consumes the query, key and value rows and returns the joined heads.
+Matrix attention(Matrix& qkv, const float* rotary, float* history, int previous) {
+    const int n = qkv.rows;
     const int total = previous + n;
     assert(n % 4 == 0 && total <= 8192);
-    Matrix qkv = b.qkv(b.beforeAttention(x));
     Matrix result(n, kHidden), scores(n, total);
-    std::optional<Timer> timer(std::in_place, Stage::encoderAttention);
+    Timer timer(Stage::encoderAttention);
     for (int head = 0; head < 8; ++head) {
         float* q = qkv[0] + head * 128;
         float* k = q + kHidden;
@@ -114,8 +112,13 @@ void attend(Matrix& x, const AcousticBlock& b, const float* rotary,
         cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, n, 128, total, 1, scores[0], total, v,
                     stride, 0, result[0] + head * 128, kHidden);
     }
-    timer.reset();
-    b.attentionOut.add(std::move(result), x);
+    return result;
+}
+
+void attend(Matrix& x, const AcousticBlock& b, const float* rotary,
+            float* history = nullptr, int previous = 0) {
+    Matrix qkv = b.qkv(b.beforeAttention(x));
+    b.attentionOut.add(attention(qkv, rotary, history, previous), x);
 }
 
 void convolve(Matrix& x, const AcousticBlock& b) {
@@ -146,7 +149,14 @@ void convolve(Matrix& x, const AcousticBlock& b) {
     b.pointwise.add(std::move(y), x);
 }
 
-Matrix transform(const Model& m, Matrix x, AcousticState* state) {
+// Everything in a block after its attention output has been added.
+void finishBlock(Matrix& x, const AcousticBlock& b) {
+    convolve(x, b);
+    feedForward(x, b.beforeFF2, b.up2, b.down2);
+    for (int i = 0; i < x.rows; ++i) b.final.apply(x[i], x[i]);
+}
+
+void transformBlocks(const Model& m, Matrix& x, AcousticState* state) {
     size_t layer = 0;
     for (const auto& b : m.encoder) {
         feedForward(x, b.beforeFF, b.up, b.down);
@@ -154,11 +164,58 @@ Matrix transform(const Model& m, Matrix x, AcousticState* state) {
             attend(x, b, m.rotary, state->history[layer++].get(), state->rows - x.rows);
         else
             attend(x, b, m.rotary);
-        convolve(x, b);
-        feedForward(x, b.beforeFF2, b.up2, b.down2);
-        for (int i = 0; i < x.rows; ++i) b.final.apply(x[i], x[i]);
+        finishBlock(x, b);
     }
     for (int i = 0; i < x.rows; ++i) m.encoderNorm.apply(x[i], x[i]);
+}
+
+#ifdef ASR_SEGMENT_EXPERIMENT
+class NativeSegments final : public EncoderSegments {
+    const Model& model;
+    Matrix x{0, 0};
+
+public:
+    explicit NativeSegments(const Model& m) : model(m) {}
+    void begin(const Matrix& input) override { x = input; }
+    void end(Matrix& output) override { output = x; }
+    void run(int segment, const Matrix* attention, Matrix* qkv) override {
+        if (segment) {
+            const auto& b = model.encoder[segment - 1];
+            b.attentionOut.add(*attention, x);
+            finishBlock(x, b);
+        }
+        if (segment < kCount - 1) {
+            const auto& b = model.encoder[segment];
+            feedForward(x, b.beforeFF, b.up, b.down);
+            *qkv = b.qkv(b.beforeAttention(x));
+        } else {
+            for (int i = 0; i < x.rows; ++i) model.encoderNorm.apply(x[i], x[i]);
+        }
+    }
+};
+
+void transformSegments(const Model& m, Matrix& x, AcousticState& state) {
+    auto& segments = *state.segments;
+    const int previous = state.rows - x.rows;
+    Matrix qkv(x.rows, 3 * kHidden);
+    segments.begin(x);
+    segments.run(0, nullptr, &qkv);
+    for (int k = 1; k < EncoderSegments::kCount; ++k) {
+        const Matrix result = attention(qkv, m.rotary, state.history[k - 1].get(), previous);
+        segments.run(k, &result, k + 1 < EncoderSegments::kCount ? &qkv : nullptr);
+    }
+    segments.end(x);
+}
+#endif
+
+Matrix transform(const Model& m, Matrix x, AcousticState* state) {
+#ifdef ASR_SEGMENT_EXPERIMENT
+    if (state && state->segments) {
+        if (x.rows != 4) throw std::runtime_error("segments need one 160 ms group");
+        transformSegments(m, x, *state);
+    } else
+#endif
+    transformBlocks(m, x, state);
     x.rows /= 4;
     x.cols *= 4;
     Timer timer(Stage::frontend);
@@ -166,6 +223,12 @@ Matrix transform(const Model& m, Matrix x, AcousticState* state) {
 }
 
 } // namespace
+
+#ifdef ASR_SEGMENT_EXPERIMENT
+std::unique_ptr<EncoderSegments> nativeSegments(const Model& model) {
+    return std::make_unique<NativeSegments>(model);
+}
+#endif
 
 Matrix encode(const Model& m, const Matrix& input) {
     return transform(m, frontend(m, input), nullptr);

@@ -63,6 +63,9 @@ struct LSTDetector {
 struct LSTRecognizer {
     std::shared_ptr<const Data> data;
     asr::Stream stream;
+#ifdef ASR_SEGMENT_EXPERIMENT
+    std::shared_ptr<asr::EncoderSegments> segments;
+#endif
     std::string delta;
     size_t seen = 0, emitted = 0;
     explicit LSTRecognizer(std::shared_ptr<const Data> d) : data(std::move(d)), stream(data->speech) {}
@@ -82,6 +85,20 @@ struct LSTRecognizer {
         seen = emitted = 0;
     }
 };
+
+#ifdef ASR_SEGMENT_EXPERIMENT
+#include "SegmentRecognizer.h"
+
+const asr::Model& segmentModel(const LSTModel* model) { return model->data->speech; }
+
+LSTRecognizer* openSegmentRecognizer(const LSTModel* model, std::shared_ptr<asr::EncoderSegments> segments) {
+    auto* ctx = lst_recognizer_open(model);
+    if (!ctx) return nullptr;
+    ctx->segments = std::move(segments);
+    ctx->stream.use(ctx->segments.get());
+    return ctx;
+}
+#endif
 
 LSTModel* lst_model_open(const char* directory, LSTStatus* status, int* file) {
     LSTStatus result = LST_OK;

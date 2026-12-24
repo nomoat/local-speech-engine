@@ -240,6 +240,10 @@ struct Stream::Impl {
 Stream::Stream(const Model& m) : impl(std::make_unique<Impl>(m)) {}
 Stream::~Stream() = default;
 
+#ifdef ASR_SEGMENT_EXPERIMENT
+void Stream::use(EncoderSegments* segments) { impl->acoustic.segments = segments; }
+#endif
+
 const std::string& Stream::push(Samples input) {
     auto& s = *impl;
     constexpr size_t hop = 16 * 160;
