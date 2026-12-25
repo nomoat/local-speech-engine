@@ -36,7 +36,15 @@ NS_SWIFT_SENDABLE
                               onlyTryOut:(BOOL)tryOut
                                 progress:(void (^)(NSString *phase, double fraction))progress;
 
-// Any thread. Permanent: later calls to measure stop at once.
+// Checks, prepares and loads the ANE candidate exactly as measure does, and then
+// releases it. Reads no audio, makes no prediction and measures nothing, so this
+// is never a result. The system may still prepare the model again later. Returns
+// "completed", "cancelled" and, after a failure, "error" and "failedPhase".
+// Blocks and reports progress like measure.
+- (NSDictionary<NSString *, id> *)prepareModels:(void (^)(NSString *phase, double fraction))progress;
+
+// Any thread. Permanent: later calls to measure or prepareModels stop at once. A
+// Core ML call that is already running cannot be interrupted.
 - (void)cancel;
 
 @end

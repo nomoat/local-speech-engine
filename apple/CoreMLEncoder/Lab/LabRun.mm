@@ -29,11 +29,16 @@ constexpr auto kSupplement = SupplementKind::state;
 // 32 s. The segmentation ends an utterance after 30 s, and six groups follow.
 constexpr int kHistoryRows = 800;
 void compileModels(const std::string& packages, const std::string& output, const Step& step) { compileState(packages, output, step); }
+StateEngine candidate(const std::string& compiled) { return stateEngine(compiled, "ane", CoreMLState::Reset::masked, kHistoryRows); }
+void loadModels(const std::string& compiled, const LSTModel* model, const Step& step) { candidate(compiled).engine.load(model, step); }
 #else
 NSString* const kBackend = @"segments-25";
 NSString* const kCacheFormat = @"1";
 constexpr auto kSupplement = SupplementKind::segments;
 void compileModels(const std::string& packages, const std::string& output, const Step& step) { compileSegments(packages, output, step); }
+void loadModels(const std::string& compiled, const LSTModel*, const Step& step) {
+    const CoreMLSegments models(compiled, parseUnits("ane"), dataSources(), step);
+}
 #endif
 
 struct Cancelled : std::runtime_error {
@@ -43,6 +48,23 @@ struct Cancelled : std::runtime_error {
 double since(Clock::time_point start) { return std::chrono::duration<double, std::milli>(Clock::now() - start).count(); }
 void require(bool ok, const std::string& reason) {
     if (!ok) throw std::runtime_error(reason);
+}
+
+struct Stage {
+    std::string phase;
+    Clock::time_point reported = Clock::now();
+};
+
+// Stops a cancelled run at its next step. cancelled and stage must outlive the result.
+Step reporter(const std::atomic<bool>& cancelled, Stage& stage, void (^progress)(NSString*, double)) {
+    return [&cancelled, &stage, progress](const char* name, double fraction) {
+        if (cancelled) throw Cancelled();
+        // Keep the display out of the measurement: once a second at most.
+        if (stage.phase == name && since(stage.reported) < 1000) return;
+        stage.phase = name;
+        stage.reported = Clock::now();
+        progress(@(name), fraction);
+    };
 }
 
 class Digest {
@@ -237,16 +259,8 @@ NSDictionary* environment() {
             @"supplementSHA256" : _supplementSHA256,
             @"environmentAtStart" : environment()
         } mutableCopy];
-        std::string phase;
-        auto reported = Clock::now();
-        const Step step = [&](const char* name, double fraction) {
-            if (self->_cancelled) throw Cancelled();
-            // Keep the display out of the measurement: once a second at most.
-            if (phase == name && since(reported) < 1000) return;
-            phase = name;
-            reported = Clock::now();
-            progress(@(name), fraction);
-        };
+        Stage stage;
+        const Step step = reporter(_cancelled, stage, progress);
         try {
             step("check", 0);
             auto pcm = readPCM([self inputFile:@"input.pcm"].fileSystemRepresentation);
@@ -267,7 +281,7 @@ NSDictionary* environment() {
 #ifdef ASR_STATE_EXPERIMENT
             StateEngine state;
             if (route == LabRouteANE) {
-                state = stateEngine(options.compiled, options.route, CoreMLState::Reset::masked, kHistoryRows);
+                state = candidate(options.compiled);
                 options.custom = state.engine;
             }
             NSDictionary* benchmark = runBenchmark(options, pcm);
@@ -295,10 +309,38 @@ NSDictionary* environment() {
             report[@"valid"] = @NO;
             report[@"cancelled"] = @(bool(_cancelled));
             report[@"error"] = @(error.what()) ?: @"unknown error";
-            report[@"failedPhase"] = @(phase.c_str());
+            report[@"failedPhase"] = @(stage.phase.c_str());
         }
         report[@"environmentAtEnd"] = environment();
         return report;
+    }
+}
+
+- (NSDictionary*)prepareModels:(void (^)(NSString*, double))progress {
+    @autoreleasepool {
+        Stage stage;
+        const Step step = reporter(_cancelled, stage, progress);
+        NSString* compiled = nil;
+        try {
+            step("check", 0);
+            verifySupplement([self inputFile:@"encoder.supplement"].fileSystemRepresentation, _supplementSHA256.UTF8String);
+            compiled = [self prepare:[NSMutableDictionary new] step:step];
+            step("open", 0);
+            const auto model = openModel(_input.fileSystemRepresentation);
+            step("load", 0);
+            loadModels(compiled.fileSystemRepresentation, model.get(), step);
+            if (_cancelled) throw Cancelled();
+            return @{@"completed" : @YES, @"cancelled" : @NO};
+        } catch (const std::exception& error) {
+            // As in measure: the next start prepares the models again if they do not load.
+            if (compiled && !_cancelled && stage.phase == "load") [NSFileManager.defaultManager removeItemAtPath:compiled error:nil];
+            return @{
+                @"completed" : @NO,
+                @"cancelled" : @(bool(_cancelled)),
+                @"error" : @(error.what()) ?: @"unknown error",
+                @"failedPhase" : @(stage.phase.c_str())
+            };
+        }
     }
 }
 

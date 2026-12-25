@@ -26,6 +26,150 @@ extension LabRoute {
     var title: String { self == .native ? "Native CPU" : "ANE Allowed" }
 }
 
+func phaseTitle(_ phase: String) -> String {
+    switch phase {
+    case "check": return "File check"
+    case "restore": return "Model restore"
+    case "compile": return "Compilation"
+    case "open": return "Open speech data"
+    case "load": return "Model load"
+    case "warm-up": return "Warm-up"
+    case "measure": return "Real-time transcription"
+    case "save": return "Save results"
+    default: return "Setup"
+    }
+}
+
+/// Core ML calls that cannot be interrupted, and can take long on a new device.
+func waitsForSystem(_ phase: String) -> Bool { phase == "compile" || phase == "load" }
+
+/// The last stage of the active run, in one small file outside the results. If the
+/// process ends during a run, the file stays and the next launch can name the stage.
+/// It is written when a stage begins, and on a stop or a move to the background,
+/// but never while the audio is measured. It has no transcript and is never a result.
+final class Checkpoint: @unchecked Sendable {
+    struct Stage: Codable {
+        let phase: String
+        let at: Date
+    }
+    struct Record: Codable {
+        var schema = 1
+        var run = UUID().uuidString
+        let identity: [String: String]
+        let route: String
+        let mode: String // "full", "try-out" or "prepare".
+        let folder: String? // Where the report goes. A preparation has none.
+        var stages = [Stage(phase: "check", at: Date())]
+        var stopRequestedAt: Date?
+        var enteredBackgroundAt: Date?
+        var outcome: String? // Only for a finished preparation.
+    }
+
+    private let folder: URL
+    /// All changes in order, so that a late stop cannot bring back a finished record.
+    private let queue = DispatchQueue(label: "lab.checkpoint", qos: .userInitiated)
+    private var record: Record?
+
+    init(folder: URL) { self.folder = folder }
+
+    /// What an earlier process left behind, from any build. Call it before begin.
+    func leftover() -> Record? {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let data = try? Data(contentsOf: file("active")), let record = try? decoder.decode(Record.self, from: data),
+              record.schema == 1, !record.stages.isEmpty else { return nil }
+        return record
+    }
+    func discardLeftover() { queue.sync { remove() } }
+
+    /// An older leftover becomes interrupted.json, so that a new run does not erase it.
+    func begin(_ new: Record) {
+        queue.sync {
+            move("active", to: "interrupted")
+            record = new
+            write()
+        }
+    }
+
+    /// Returns true if this is a new stage. Costs no file access otherwise.
+    @discardableResult
+    func enter(_ phase: String) -> Bool {
+        queue.sync {
+            guard let last = record?.stages.last, last.phase != phase else { return false }
+            record?.stages.append(Stage(phase: phase, at: Date()))
+            write()
+            return true
+        }
+    }
+
+    func stopRequested() {
+        queue.async {
+            guard self.record != nil, self.record?.stopRequestedAt == nil else { return }
+            self.record?.stopRequestedAt = Date()
+            self.write()
+        }
+    }
+
+    /// Waits for the small file, because the system can suspend the app right after this.
+    func enteredBackground() {
+        queue.sync {
+            guard record != nil, record?.enteredBackgroundAt == nil else { return }
+            record?.enteredBackgroundAt = Date()
+            write()
+        }
+    }
+
+    /// The record as JSON values, for the report of the run.
+    var values: [String: Any] {
+        queue.sync { encoded().flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:] }
+    }
+
+    /// The run ended and its report is saved, or the app says why not.
+    func end() {
+        queue.sync {
+            record = nil
+            remove()
+        }
+    }
+
+    /// A preparation has no report, so its record stays as preparation.json.
+    func endPreparation(_ outcome: String) {
+        queue.sync {
+            record?.outcome = outcome
+            write()
+            record = nil
+            move("active", to: "preparation")
+        }
+    }
+
+    private func file(_ name: String) -> URL { folder.appendingPathComponent(name + ".json") }
+    private func move(_ name: String, to other: String) { rename(file(name).path, file(other).path) }
+    private func remove() { try? FileManager.default.removeItem(at: file("active")) }
+
+    private func encoded() -> Data? {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return record.flatMap { try? encoder.encode($0) }
+    }
+
+    /// Replaces the whole file or nothing. A failure does not stop the run. The file
+    /// then names an earlier stage, so the app only calls it the last recorded one.
+    private func write() {
+        guard let data = encoded() else { return }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try data.write(to: file("partial"))
+            let handle = try FileHandle(forWritingTo: file("partial"))
+            defer { try? handle.close() }
+            try handle.synchronize()
+            move("partial", to: "active")
+        } catch {
+            try? FileManager.default.removeItem(at: file("partial"))
+        }
+    }
+}
+
 /// A saved report. Only valid ones are ever loaded.
 struct Report {
     let values: [String: Any]
@@ -111,6 +255,16 @@ struct ResultStore {
         }
     }
 
+    /// Whether a report of this run is saved, valid or not.
+    func hasReport(of run: String, in folder: String) -> Bool {
+        let files = (try? FileManager.default.contentsOfDirectory(at: root.appendingPathComponent(folder), includingPropertiesForKeys: nil)) ?? []
+        return files.contains { url in
+            guard url.pathExtension == "json", let data = try? Data(contentsOf: url),
+                  let values = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+            return (values["checkpoint"] as? [String: Any])?["run"] as? String == run
+        }
+    }
+
     private func load(_ url: URL, _ route: LabRoute) -> Report? {
         guard let data = try? Data(contentsOf: url),
               let values = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -132,8 +286,11 @@ struct ResultStore {
 @MainActor
 final class Lab: ObservableObject {
     struct Progress {
-        var title: String
-        var fraction: Double
+        var step: String // For example "2/2 ANE Allowed".
+        var phase: String
+        var fraction: Double? // Only if the real share is known.
+        var started: Date // Of this phase.
+        var title: String { "\(step) · \(phaseTitle(phase))" }
     }
     struct Message {
         var text: String
@@ -147,6 +304,8 @@ final class Lab: ObservableObject {
     @Published private(set) var message: Message?
     /// The last run did not count, and the results on screen are from an earlier comparison.
     @Published private(set) var showsEarlierResults = false
+    /// An earlier process of this same build ended during this run.
+    @Published private(set) var interrupted: Checkpoint.Record?
 
     let configured: Bool
     private let input: URL
@@ -155,9 +314,11 @@ final class Lab: ObservableObject {
     private let supplementSHA256: String
     private let commit: String
     private let store: ResultStore
+    private let checkpoint: Checkpoint
     private let queue = DispatchQueue(label: "lab", qos: .userInitiated)
     private var run: LabRun?
     private var leftApp = false
+    private var idleTimerWasDisabled = false
 
     init() {
         let info = Bundle.main.infoDictionary ?? [:]
@@ -168,17 +329,35 @@ final class Lab: ObservableObject {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         input = caches.appendingPathComponent("BenchWeights")
         cache = caches.appendingPathComponent("CoreMLLab")
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        checkpoint = Checkpoint(folder: support.appendingPathComponent("LabCheckpoint"))
         store = ResultStore(
-            root: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LabResults"),
+            root: support.appendingPathComponent("LabResults"),
             identity: ["audioSHA256": audioSHA256, "supplementSHA256": supplementSHA256, "commit": commit,
                        "backend": LabRun.backend,
                        "system": ProcessInfo.processInfo.operatingSystemVersionString])
         refresh()
+        if let last = checkpoint.leftover() {
+            // The process can also end after the report was saved. That run is complete.
+            if last.outcome != nil || last.folder.map({ store.hasReport(of: last.run, in: $0) }) ?? false {
+                checkpoint.discardLeftover()
+            } else if last.identity == store.identity {
+                interrupted = last
+            }
+        }
     }
 
     var running: Bool { run != nil }
     var ready: Bool { configured && missing.isEmpty && !running }
     var canContinue: Bool { session.map { !$0.remaining.isEmpty } ?? false }
+    var compareTitle: String { canContinue ? "Resume Comparison" : session == nil ? "Start Comparison" : "Run Again" }
+
+    /// What a stop is still waiting for.
+    var stopNote: String? {
+        guard stopping, let progress else { return nil }
+        return (leftApp ? "The app went into the background. This run will be discarded." : "Stop requested.")
+            + (waitsForSystem(progress.phase) ? " Waiting for the current system call to finish." : "")
+    }
 
     func refresh() {
         guard !running else { return }
@@ -196,30 +375,77 @@ final class Lab: ObservableObject {
     func tryOut() { start(LabRoute.all, tryOut: true) }
 
     func stop() {
-        guard running else { return }
+        guard running, !stopping else { return }
         stopping = true
         run?.cancel()
+        checkpoint.stopRequested()
     }
 
     func enteredBackground() {
         guard running else { return }
         leftApp = true
-        stop()
+        stopping = true
+        run?.cancel()
+        checkpoint.enteredBackground()
     }
 
     private func newRun() -> LabRun {
         LabRun(input: input.path, cache: cache.path, audioSHA256: audioSHA256, supplementSHA256: supplementSHA256)
     }
 
-    private func start(_ routes: [LabRoute], tryOut: Bool = false) {
+    private func begin(_ step: String) -> LabRun? {
         refresh()
-        guard ready else { return }
+        guard ready else { return nil }
         let run = newRun()
         self.run = run
         stopping = false
         leftApp = false
         message = nil
         showsEarlierResults = false
+        interrupted = nil
+        idleTimerWasDisabled = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        progress = Progress(step: step, phase: "check", started: Date())
+        return run
+    }
+
+    private func end() {
+        UIApplication.shared.isIdleTimerDisabled = idleTimerWasDisabled
+        run = nil
+        progress = nil
+        stopping = false
+        refresh()
+    }
+
+    /// Only the first part of an ANE run. Loads the model once, and measures nothing.
+    func prepareModels() {
+        let step = "Prepare ANE Model"
+        guard let run = begin(step) else { return }
+        let checkpoint = checkpoint, identity = store.identity
+        queue.async {
+            checkpoint.begin(.init(identity: identity, route: LabRoute.ANE.key, mode: "prepare", folder: nil))
+            let result = run.prepareModels { phase, fraction in self.report(step, phase, fraction) }
+            let completed = result["completed"] as? Bool == true, cancelled = result["cancelled"] as? Bool == true
+            let phase = result["failedPhase"] as? String ?? "", error = result["error"] as? String ?? "unknown error"
+            checkpoint.endPreparation(completed ? "completed" : cancelled ? "cancelled" : "failed in \(phase): \(error)")
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if completed {
+                        self.message = Message(text: "The ANE model loaded successfully. No measurement was taken. The system may repeat setup next time.")
+                    } else if cancelled {
+                        self.message = Message(text: (self.leftApp ? "The app went into the background. " : "Stopped. ") + "Setup did not finish. Saved results are unchanged.")
+                    } else {
+                        self.message = Message(text: Self.advice(phase: phase, error: error), detail: "\(phase): \(error)")
+                    }
+                    self.end()
+                }
+            }
+        }
+    }
+
+    private func start(_ routes: [LabRoute], tryOut: Bool = false) {
+        let step = { (index: Int) in "\(index + 1)/\(routes.count) \(routes[index].title)" }
+        guard let run = begin(step(0)) else { return }
         // A route that this comparison already has belongs to a new one.
         let target: ResultStore.Session
         if !tryOut, let session, routes.allSatisfy({ session.reports[$0.key] == nil }) {
@@ -228,36 +454,45 @@ final class Lab: ObservableObject {
             target = store.newSession()
         }
         let folder = tryOut ? store.root.appendingPathComponent("try-out") : target.folder
-        let store = store, commit = commit
-        let application = UIApplication.shared
-        let idleTimerDisabled = application.isIdleTimerDisabled
-        application.isIdleTimerDisabled = true
-        progress = Progress(title: "Setup", fraction: 0)
+        let store = store, commit = commit, checkpoint = checkpoint
 
         queue.async {
             var failure: [String: Any]?
             var saveError: Error?
             for (index, route) in routes.enumerated() {
-                var report = run.measure(route, onlyTryOut: tryOut) { phase, fraction in
-                    let title = "\(index + 1)/\(routes.count) \(route.title) · \(Self.title(phase))"
-                    DispatchQueue.main.async { MainActor.assumeIsolated { self.show(title, fraction) } }
-                }
+                checkpoint.begin(.init(identity: store.identity, route: route.key, mode: tryOut ? "try-out" : "full", folder: folder.lastPathComponent))
+                var report = run.measure(route, onlyTryOut: tryOut) { phase, fraction in self.report(step(index), phase, fraction) }
                 report["commit"] = commit
+                checkpoint.enter("save")
+                report["checkpoint"] = checkpoint.values
                 do { try store.save(report, route: route, in: folder) } catch { saveError = error }
+                checkpoint.end()
                 if report["valid"] as? Bool != true { failure = report }
                 if failure != nil || saveError != nil { break }
             }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    application.isIdleTimerDisabled = idleTimerDisabled
                     self.finish(failure: failure, saveError: saveError, tryOut: tryOut, folder: folder)
                 }
             }
         }
     }
 
-    private func show(_ title: String, _ fraction: Double) {
-        if running { progress = Progress(title: title, fraction: min(max(fraction, 0), 1)) }
+    /// On the queue of the run. A new stage is on disk before its work begins.
+    nonisolated private func report(_ step: String, _ phase: String, _ fraction: Double) {
+        let isNew = checkpoint.enter(phase), now = Date()
+        let update: @Sendable () -> Void = { MainActor.assumeIsolated { self.show(step, phase, fraction, now) } }
+        // Take the running clock off the screen before the measured audio starts.
+        if isNew && phase == "measure" { DispatchQueue.main.sync(execute: update) } else { DispatchQueue.main.async(execute: update) }
+    }
+
+    private func show(_ step: String, _ phase: String, _ fraction: Double, _ now: Date) {
+        guard running else { return }
+        let same = progress?.step == step && progress?.phase == phase
+        // A phase that never gets past 0 is one call, or does not know its share.
+        let known = phase == "measure" || phase == "restore" || fraction > 0
+        progress = Progress(step: step, phase: phase, fraction: known ? min(max(fraction, 0), 1) : nil,
+                            started: same ? progress?.started ?? now : now)
     }
 
     private func finish(failure: [String: Any]?, saveError: Error?, tryOut: Bool, folder: URL) {
@@ -274,10 +509,7 @@ final class Lab: ObservableObject {
         } else if tryOut {
             message = Message(text: "Both routes transcribed 10 seconds. Trial runs are excluded from comparisons.")
         }
-        run = nil
-        progress = nil
-        stopping = false
-        refresh()
+        end()
         // By name, because the same folder can have more than one URL.
         showsEarlierResults = isSinglePrediction && (failure != nil || saveError != nil)
             && session.map { $0.folder.lastPathComponent != folder.lastPathComponent } ?? false
@@ -297,19 +529,6 @@ final class Lab: ObservableObject {
         default: return "Transcription stopped early. Reopen the app and try again."
         }
     }
-
-    nonisolated private static func title(_ phase: String) -> String {
-        switch phase {
-        case "check": return "File check"
-        case "restore": return "Model restore"
-        case "compile": return "Compilation"
-        case "open": return "Open speech data"
-        case "load": return "Model load"
-        case "warm-up": return "Warm-up"
-        case "measure": return "Real-time transcription"
-        default: return "Setup"
-        }
-    }
 }
 
 struct LabView: View {
@@ -317,19 +536,27 @@ struct LabView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                introduction
-                if let progress = lab.progress { running(progress) } else { actions }
-                if let message = lab.message {
-                    Section {
-                        Text(message.text)
-                        if let detail = message.detail {
-                            DisclosureGroup("Technical Details") { Text(detail).font(.footnote.monospaced()).textSelection(.enabled) }
+            ScrollViewReader { scroll in
+                List {
+                    // First, so that it is on screen also with large text.
+                    if let progress = lab.progress { running(progress) }
+                    if let last = lab.interrupted { interruption(last) }
+                    introduction
+                    if lab.progress == nil { actions }
+                    if let message = lab.message {
+                        Section {
+                            Text(message.text)
+                            if let detail = message.detail {
+                                DisclosureGroup("Technical Details") { Text(detail).font(.footnote.monospaced()).textSelection(.enabled) }
+                            }
                         }
                     }
+                    if let session = lab.session { ResultView(session: session, isEarlier: lab.showsEarlierResults) }
+                    if !lab.earlier.isEmpty { EarlierView(sessions: lab.earlier) }
                 }
-                if let session = lab.session { ResultView(session: session, isEarlier: lab.showsEarlierResults) }
-                if !lab.earlier.isEmpty { EarlierView(sessions: lab.earlier) }
+                .onChange(of: lab.progress != nil) { _, running in
+                    if running { scroll.scrollTo(Self.progressRow, anchor: .top) }
+                }
             }
             .navigationTitle(isSinglePrediction ? "Single-Prediction Comparison" : "ANE Transcription Comparison")
             .toolbar {
@@ -339,6 +566,7 @@ struct LabView: View {
                         ForEach(LabRoute.all, id: \.key) { route in
                             Button("Run \(route.title) Only") { lab.measure(route) }
                         }
+                        Button("Prepare ANE Model Only") { lab.prepareModels() }
                         Button("Trial Run (10 Seconds per Route)") { lab.tryOut() }
                     }
                     .disabled(!lab.ready)
@@ -347,6 +575,15 @@ struct LabView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in lab.enteredBackground() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in lab.refresh() }
+    }
+
+    private static let progressRow = "progress"
+
+    private var version: String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let text = { (key: String) in info[key] as? String ?? "" }
+        return "Version \(text("CFBundleShortVersionString")) (\(text("CFBundleVersion"))), commit \(text("LabCommit").prefix(7))"
+            + (text("LabCommit").hasSuffix("-modified") ? " (modified)" : "")
     }
 
     private var introduction: some View {
@@ -364,6 +601,8 @@ struct LabView: View {
             if ProcessInfo.processInfo.isLowPowerModeEnabled {
                 Label("Low Power Mode may slow this run.", systemImage: "battery.25")
             }
+        } footer: {
+            Text(version)
         }
     }
 
@@ -378,7 +617,7 @@ struct LabView: View {
         } else {
             Section {
                 Button(action: lab.compare) {
-                    Text(lab.canContinue ? "Resume Comparison" : lab.session == nil ? "Start Comparison" : "Run Again")
+                    Text(lab.compareTitle)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
@@ -391,10 +630,68 @@ struct LabView: View {
 
     private func running(_ progress: Lab.Progress) -> some View {
         Section {
-            ProgressView(value: progress.fraction) { Text(progress.title) }
+            VStack(alignment: .leading, spacing: 8) {
+                if let fraction = progress.fraction {
+                    ProgressView(value: fraction) { Text(progress.title) }
+                } else {
+                    HStack(spacing: 12) {
+                        ProgressView().id(progress.title) // A reused row can lose its animation.
+                        Text(progress.title)
+                    }
+                }
+                // The system draws this clock. The recording has real progress instead.
+                if progress.phase != "measure" {
+                    Text("Elapsed \(progress.started, style: .timer)")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.updatesFrequently)
+            .id(Self.progressRow)
+            if let note = lab.stopNote {
+                Text(note)
+            } else if waitsForSystem(progress.phase) {
+                Text("Initial setup time varies by device. Keep the app in the foreground and the screen unlocked.")
+            }
             Button(lab.stopping ? "Stopping…" : "Stop", role: .destructive) { lab.stop() }
                 .disabled(lab.stopping)
         }
+    }
+}
+
+extension LabView {
+    /// Says only what was recorded. Why the process ended is not known.
+    private func interruption(_ last: Checkpoint.Record) -> some View {
+        Section("Last Run Interrupted") {
+            Text(Self.describe(last))
+            if lab.ready { Text(advice(last)) }
+        }
+    }
+
+    private static func describe(_ last: Checkpoint.Record) -> String {
+        let route = LabRoute.all.first { $0.key == last.route }?.title ?? last.route
+        let name = last.mode == "prepare" ? "Model setup" : last.mode == "try-out" ? "Trial run (\(route))" : "The \(route) run"
+        guard let stage = last.stages.last else { return "" }
+        let after = { (event: Date) in
+            event < stage.at ? "" : "After \(Int(event.timeIntervalSince(stage.at))) s in this stage, "
+        }
+        var text = "\(name) stopped during “\(phaseTitle(stage.phase))”. "
+        if let event = last.stopRequestedAt { text += after(event) + "Stop was tapped. " }
+        if let event = last.enteredBackgroundAt { text += after(event) + "the app went into the background. " }
+        if last.stopRequestedAt == nil && last.enteredBackgroundAt == nil { text += "No stop or background event was recorded. The cause is unknown. " }
+        return text + (last.mode == "prepare" ? "Saved results are unchanged." : "No result for this run. Saved results are unchanged.")
+    }
+
+    private func advice(_ last: Checkpoint.Record) -> String {
+        let again: String
+        switch last.mode {
+        case "prepare": again = "To retry, choose More → Prepare ANE Model Only. "
+        case "try-out": again = "Choose More to retry the trial run. "
+        default: again = "Tap “\(lab.compareTitle)” to try again. "
+        }
+        guard let phase = last.stages.last?.phase, waitsForSystem(phase) else { return again }
+        return again + "This may take a while. Keep the app in the foreground and the screen unlocked." + (last.mode == "prepare" ? "" : " You can also choose More → Prepare ANE Model Only first.")
     }
 }
 

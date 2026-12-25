@@ -11,7 +11,7 @@ There are two builds, which are two separate apps:
 | `encoder.supplement` from | `State/pack_state.py` | `pack.py` |
 | App file | `CoreMLStateLab-<platform>.app` | `CoreMLLab-<platform>.app` |
 
-**Status: both build for a device, unsigned. There are no iPhone measurements of either.**
+**Status: version 0.2 is not built or tested yet.** The checks below are for version 0.1. There is no result with the Neural Engine on an iPhone from either app.
 
 | Checked | How |
 |---|---|
@@ -24,6 +24,16 @@ There are two builds, which are two separate apps:
 Most simulator checks used a short recording to save time. Draw conclusions only from valid, manually started comparisons on a device.
 
 The build draws the icon, a waveform, with `icon.py`.
+
+### Why version 0.2
+
+One manual comparison with version 0.1 of **ANE Single** ran on an iPhone, at `d1a482a`:
+
+- **Observed:** the CPU run finished and was saved. The app then restored and compiled the model in about a second. The system began its own preparation of the model, which was still unfinished in its cache afterwards. There was no report of the second run, not even an invalid one.
+- **Likely, not proven:** the app went to the background about 33 s into the load. The only sign is the time of two system snapshots.
+- **Unknown:** if that preparation is only slow, got stuck, or if the process ended for another reason. A crash is not excluded.
+
+The system prepares a model for each device when it is first loaded, as [Apple explains](https://developer.apple.com/videos/play/wwdc2023/10049/) from 10:05. Version 0.1 showed 0% during this call, without a clock, and kept no record of it. Version 0.2 changes the feedback and the record. It does not make the load faster, and the models, the engine and the measurement are the same.
 
 ## Build
 
@@ -63,17 +73,29 @@ The app only reads this folder. The system can clear `Caches` when storage is sh
 
 The app does nothing until someone taps **Start Comparison**. It then runs the CPU engine and Core ML with CPU and Neural Engine allowed, one after the other, in real time.
 
-- **Stop or background:** the current run ends and never counts. Finished runs stay. Loading the single-prediction model cannot be interrupted, so a stop can take some seconds. The app has no [background inference entitlement](../README.md#iphone). **Resume Comparison** runs only what is missing.
+- **Stop or background:** the current run ends and never counts. Finished runs stay. Loading the single-prediction model cannot be interrupted, so a stop waits until that call returns. The screen says so. The app has no [background inference entitlement](../README.md#iphone). **Resume Comparison** runs only what is missing.
 - **More:** a new comparison in the reversed order, or one route alone. Both use the full recording. Only the try-out uses the first 10.24 seconds, once for each route, and it never enters a comparison.
+- **Only prepare:** **More** → **Prepare ANE Model** checks, restores, compiles and loads the model with the code and settings of an ANE run, then releases it. It uses no recording, makes no prediction and gives no result. It never starts by itself. The system can still prepare the model again at the next load, so a later run is not sure to load faster.
+- **Progress:** a bar appears only where the real share is known. Other steps show an activity indicator and the time since the step began. Before the measured audio starts, this clock leaves the screen.
 - **Screen:** it does not lock by itself during a run. The earlier setting returns afterwards.
 
 The first Core ML run restores and compiles the models. Later runs reuse them if the supplement, the system version and every compiled file are unchanged. Every run first checks the digests of `input.pcm` and `encoder.supplement`, and the engine checks the eight data files, also when the models are cached. Damaged input ends the run and leaves a valid cache alone. If the models themselves do not match, the app deletes its own cache, `Library/Caches/CoreMLLab`, and prepares them again. This needs about 390 MiB free for a short time, and 195 MiB afterwards. These one-time costs are in `preparation`, not in the measurement.
 
+## After an interruption
+
+`Library/Application Support/LabCheckpoint/active.json` has the last recorded stage of the active run: route, mode, build, input and system, the start of each stage, and the time of a stop or a move to the background. It is replaced as a whole when a stage begins, on a stop and on a move to the background. Nothing is written while the audio is measured, unless a stop or the background ends that run. It has no transcript.
+
+- **Normal end, stop or failure:** the file is removed after the report is saved.
+- **The process ended during a run:** the next launch names the stage and says how to go on. It starts nothing, and saved results stay. If the report was already saved, there is no notice. A record from another build, input or system gives no notice either.
+- **The next manual start** moves such a record to `interrupted.json`, which holds only the latest one. The last finished preparation is in `preparation.json`, with its outcome.
+
+The notice cannot tell why the process ended. A sudden restart of the device or a full disk can leave an earlier stage or no file.
+
 ## Results
 
-`Library/Application Support/LabResults/<UTC time>/` has `native.json` and `ane.json`. Only valid runs get these names, and they are never replaced. Stopped or failed runs are `invalid-*.json`. Try-outs are in `try-out/`. The files contain the transcript but no audio.
+`Library/Application Support/LabResults/<UTC time>/` has `native.json` and `ane.json`. Only valid runs get these names, and they are never replaced. Stopped or failed runs are `invalid-*.json`. Try-outs are in `try-out/`. The files contain the transcript but no audio. Since version 0.2, `checkpoint` has the stages of the run.
 
-A run is valid only if the input digest matches, all samples were used, there is text, no step failed and, for Core ML, every group made all its predictions: 25, or one in the single-prediction build. The app shows the newest comparison with the order of its runs, and one line for each of up to five earlier complete ones. Compare both orders before you trust a small difference. If a run fails, results that stay on screen from another comparison have the title **Last Saved Comparison**. Runs from another build, input or system version are not shown together.
+A run is valid only if the input digest matches, all samples were used, there is text, no step failed and, for Core ML, every group made all its predictions: 25, or one in the single-prediction build. The app shows the newest comparison with the order of its runs, and one line for each of up to five earlier complete ones. Compare both orders before you trust a small difference. If a run fails, results that stay on screen from another comparison have the title **Last Saved Comparison**. Runs from another build, input or system version are not shown together. So version 0.2 does not show a CPU run of version 0.1. The file stays, but a comparison needs both runs again.
 
 | Value | Meaning |
 |---|---|
@@ -83,6 +105,6 @@ A run is valid only if the input digest matches, all samples were used, there is
 | `worstLagMs` | Longest delay behind real time |
 | `sampledMemory` | Highest values in this run, sampled about twice a second. Use this, not `footprintPeakMiB`, which covers the whole process. |
 | `preparation` | Restore and compile time, or the check of the cache |
-| `openMs`, `load`, `warmUp` | Before the measurement and not part of it |
+| `openMs`, `load`, `warmUp` | Before the measurement and not part of it. Since version 0.2, their CPU time includes the activity indicator and the clock. |
 
 "ANE Allowed" means that Core ML was allowed to use the Neural Engine. The system decides what runs there, and only a trace shows it. The app does not measure energy, and less CPU time does not prove less energy. Both runs share one process, so also compare `memoryAtStart` before drawing conclusions about memory.
