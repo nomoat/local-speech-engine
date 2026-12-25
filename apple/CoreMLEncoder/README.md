@@ -2,7 +2,32 @@
 
 This runs the real 24-block streaming encoder through Core ML, to find out whether the Apple Neural Engine (ANE) suits it. It is not part of a product. The product SDK builds do not define `ASR_SEGMENT_EXPERIMENT` and contain none of this code.
 
-**Status: experiment only.** Commit `d282c18` ran on one M5 Pro Mac, and a trace showed Neural Engine activity for all 25 segments. Results for iPhone, energy and battery do not exist. The small supplement below was verified on the same Mac at `a39bcf9`. The iPhone app in [Lab](Lab/README.md) is not verified yet.
+**Status: experiment only.** Verified on one M5 Pro Mac. There are no iPhone performance results, and energy was never measured.
+
+| Commit | What was verified |
+|---|---|
+| `d282c18` | Export, accuracy, real-time CPU and a hardware trace. Reference for the Mac numbers below. |
+| `a39bcf9` | The small supplement: all files rebuilt without a difference, 90 of 90 fault cases refused |
+| `fc83c2c` | The shared runner gives the same text. The [iPhone lab app](Lab/README.md) builds, and its flow works in a simulator. |
+
+Later changes to the lab app's interface are not tested yet.
+
+## Mac results at `d282c18`
+
+One 61.5 second Chinese recording in real time, two runs for each route, model loading excluded:
+
+| Route | Process CPU, share of one core | First text | Last audio to last text |
+|---|---|---|---|
+| `native` | 12.67% | 730 ms | 80 ms |
+| `cpu`, default export | 14.56% | 752 ms | 144 ms |
+| `ane`, default export | 7.09% | 726 ms | 95 ms |
+| `ane`, `--norm layer_norm` | 7.05% | 724 ms | 90 ms |
+
+- `ane` used about 44% less process CPU time than `native`, or 43% less with the CPU time of `aned`.
+- On 122 synthetic segments, `native` had 19 of 1,125 character errors in Chinese and 217 of 1,730 word errors in English. Both int8 variants had 18 and 218. This does not predict real meetings.
+- The process peak was 174 MiB, against 167 MiB for `native`. The system charged another 196 MiB of neural memory outside it.
+- The first load took 5.3 s and the next one 0.25 s, without clearing system caches.
+- A repeat at `fc83c2c` pointed the same way, but other work loaded the Mac unevenly. Do not use its numbers as a reference.
 
 ## Design
 
@@ -89,11 +114,11 @@ The supplement reduces the download, not the storage: the compiled models still 
 
 ## Confirm the device
 
-Trace a `realtime` run with several passes, and a `cpu` run as a control:
+Trace a short run in Instruments with the Core ML template and the Neural Engine instrument, and a `cpu` run as a control. Do not measure performance while tracing.
 
-1. In Instruments, use the Core ML template and add the Neural Engine instrument. On the Mac, the table `ane-hw-intervals` named `segment_00` to `segment_24`, while the Core ML signpost tables were empty. The control must have no such intervals.
-2. `sudo powermetrics --samplers cpu_power,gpu_power,ane_power -i 1000` shows ANE power. Compare `ane`, `cpu` and an idle period.
-3. Record the CPU time of `aned` before and after a run.
+On the Mac, the table `ane-hw-intervals` had 2,024 intervals named `segment_00` to `segment_24` for 2,025 predictions, and none for the control. The Core ML signpost tables were empty. One missing interval means that not every call is proven.
+
+This needs no administrator rights. The CPU time of `aned` can be read before and after a run, but it includes other apps. Energy is a separate question that needs its own measurement on the target device.
 
 Report ANE use only if a trace shows it for these models.
 

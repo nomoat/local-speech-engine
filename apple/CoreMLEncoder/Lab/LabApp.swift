@@ -10,6 +10,13 @@ struct LabApp: App {
     }
 }
 
+/// A simulator has no Neural Engine, so its numbers only show that the app works.
+#if targetEnvironment(simulator)
+let isSimulator = true
+#else
+let isSimulator = false
+#endif
+
 extension LabRoute {
     static let all: [LabRoute] = [.native, .ANE]
     var key: String { self == .native ? "native" : "ane" }
@@ -52,16 +59,29 @@ struct ResultStore {
         let folder: URL
         var reports: [String: Report] = [:]
         var remaining: [LabRoute] { LabRoute.all.filter { reports[$0.key] == nil } }
+
+        /// The routes in the order they ran. The start times sort as text.
+        var order: [LabRoute] {
+            let started = { (route: LabRoute) in reports[route.key]?.values["startedAt"] as? String ?? "" }
+            return LabRoute.all.filter { reports[$0.key] != nil }.sorted { started($0) < started($1) }
+        }
+
+        /// Change of the app's CPU time in percent, on a real device only.
+        var cpuChange: Int? {
+            guard !isSimulator, let native = reports[LabRoute.native.key]?.passNumber("processCPUMs"), native > 0,
+                  let candidate = reports[LabRoute.ANE.key]?.passNumber("processCPUMs") else { return nil }
+            return Int(((candidate / native - 1) * 100).rounded())
+        }
     }
 
-    func latest() -> Session? {
+    /// Every comparison with at least one valid run, the newest first.
+    func sessions() -> [Session] {
         let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        for folder in folders.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
+        return folders.sorted { $0.lastPathComponent > $1.lastPathComponent }.compactMap { folder in
             var session = Session(folder: folder)
             for route in LabRoute.all { session.reports[route.key] = load(folder.appendingPathComponent(route.key + ".json"), route) }
-            if !session.reports.isEmpty { return session }
+            return session.reports.isEmpty ? nil : session
         }
-        return nil
     }
 
     func newSession() -> Session { Session(folder: root.appendingPathComponent(Self.stamp())) }
@@ -109,11 +129,16 @@ final class Lab: ObservableObject {
         var title: String
         var fraction: Double
     }
+    struct Message {
+        var text: String
+        var detail: String? // Technical, in English.
+    }
     @Published private(set) var progress: Progress?
     @Published private(set) var stopping = false
     @Published private(set) var session: ResultStore.Session?
+    @Published private(set) var earlier: [ResultStore.Session] = []
     @Published private(set) var missing: [String] = []
-    @Published private(set) var message: String?
+    @Published private(set) var message: Message?
 
     let configured: Bool
     private let input: URL
@@ -149,11 +174,15 @@ final class Lab: ObservableObject {
     func refresh() {
         guard !running else { return }
         missing = newRun().missingFiles
-        session = store.latest()
+        let sessions = store.sessions()
+        session = sessions.first
+        earlier = Array(sessions.dropFirst().filter { $0.cpuChange != nil }.prefix(5))
     }
 
     /// Continues an unfinished comparison, or starts a new one.
     func compare() { start(canContinue ? session!.remaining : LabRoute.all) }
+    /// Always two new runs, in the other order. Earlier results stay.
+    func compareReversed() { start(LabRoute.all.reversed()) }
     func measure(_ route: LabRoute) { start([route]) }
     func tryOut() { start(LabRoute.all, tryOut: true) }
 
@@ -223,19 +252,33 @@ final class Lab: ObservableObject {
 
     private func finish(failure: [String: Any]?, saveError: Error?, tryOut: Bool) {
         if let failure, failure["cancelled"] as? Bool == true {
-            message = (leftApp ? "The app went into the background. This run was discarded." : "Stopped. This run was discarded.") + " Completed results are still available."
+            message = Message(text: (leftApp ? "The app went into the background. This run was discarded." : "Stopped. This run was discarded.") + " Completed results are still available.")
         } else if let failure {
-            let phase = Self.title(failure["failedPhase"] as? String ?? "")
-            message = "Run discarded after a failure during \(phase). \(failure["error"] as? String ?? "Unknown cause")"
+            let phase = failure["failedPhase"] as? String ?? "", error = failure["error"] as? String ?? "unknown error"
+            message = Message(text: "Run discarded. " + Self.advice(phase: phase, error: error), detail: "\(phase): \(error)")
         } else if let saveError {
-            message = "Run discarded because saving failed. \(saveError.localizedDescription)"
+            message = Message(text: "Could not save this run. Check available storage and try again.", detail: saveError.localizedDescription)
         } else if tryOut {
-            message = "Both routes transcribed 10 seconds. Trial runs are excluded from comparisons."
+            message = Message(text: "Both routes transcribed 10 seconds. Trial runs are excluded from comparisons.")
         }
         run = nil
         progress = nil
         stopping = false
         refresh()
+    }
+
+    /// What to do next. The original reason is shown separately.
+    private static func advice(phase: String, error: String) -> String {
+        if error.contains("PCM") || error.contains("input.pcm") || error.contains("no text") {
+            return "Invalid recording. Copy input.pcm again."
+        }
+        if error.contains("supplement") { return "Invalid supplement. Copy encoder.supplement again." }
+        if error.contains("data file") || phase == "open" { return "Missing or damaged speech data. Copy all eight data files again." }
+        switch phase {
+        case "check", "restore", "compile": return "Model setup failed. Free about 400 MB and try again."
+        case "load": return "The model failed to load. Try again to repeat setup."
+        default: return "Transcription stopped early. Reopen the app and try again."
+        }
     }
 
     nonisolated private static func title(_ phase: String) -> String {
@@ -260,13 +303,22 @@ struct LabView: View {
             List {
                 introduction
                 if let progress = lab.progress { running(progress) } else { actions }
-                if let message = lab.message { Section { Text(message) } }
+                if let message = lab.message {
+                    Section {
+                        Text(message.text)
+                        if let detail = message.detail {
+                            DisclosureGroup("Technical Details") { Text(detail).font(.footnote.monospaced()).textSelection(.enabled) }
+                        }
+                    }
+                }
                 if let session = lab.session { ResultView(session: session) }
+                if !lab.earlier.isEmpty { EarlierView(sessions: lab.earlier) }
             }
             .navigationTitle("ANE Transcription Comparison")
             .toolbar {
                 if !lab.running {
                     Menu("More", systemImage: "ellipsis.circle") {
+                        Button("Reverse Order (ANE Allowed First)") { lab.compareReversed() }
                         ForEach(LabRoute.all, id: \.key) { route in
                             Button("Run \(route.title) Only") { lab.measure(route) }
                         }
@@ -285,6 +337,9 @@ struct LabView: View {
             Text("The same recording runs twice in real time, first on the CPU, then with the Apple Neural Engine (ANE) allowed. Allow about three minutes plus initial model setup.")
             Text("Keep the app in the foreground. Switching away discards the current run.")
                 .foregroundStyle(.secondary)
+            if isSimulator {
+                Label("The simulator has no ANE. Use it to check the workflow only.", systemImage: "info.circle")
+            }
             if ProcessInfo.processInfo.isLowPowerModeEnabled {
                 Label("Low Power Mode may slow this run.", systemImage: "battery.25")
             }
@@ -362,7 +417,10 @@ struct ResultView: View {
                 if session.reports.values.contains(where: \.disturbed) {
                     Text("Heat or Low Power Mode may have affected these results.")
                 }
-                Text("The CPU figure excludes system services and does not measure energy. With ANE allowed, the system chooses which operations use it.")
+                if session.order.count == 2 {
+                    Text("This comparison ran \(session.order[0].title) first and \(session.order[1].title) second. Use More to reverse the order and compare.")
+                }
+                Text("App CPU excludes system services. Lower CPU time does not establish lower energy use. The system decides which operations use the ANE.")
             }
         }
         Section("Transcription") {
@@ -376,11 +434,8 @@ struct ResultView: View {
     }
 
     private var summary: String? {
-        guard let native = session.reports[LabRoute.native.key]?.passNumber("processCPUMs"), native > 0,
-              let candidate = session.reports[LabRoute.ANE.key]?.passNumber("processCPUMs") else { return nil }
-        let change = Int(((candidate / native - 1) * 100).rounded())
-        if change == 0 { return "Both routes used about the same CPU time" }
-        return "With ANE allowed, the app used \(abs(change))% \(change < 0 ? "less" : "more") CPU time"
+        guard let change = session.cpuChange else { return nil }
+        return change == 0 ? "Both routes used about the same CPU time" : "With ANE allowed, the app used \(abs(change))% \(change < 0 ? "less" : "more") CPU time"
     }
 
     private var difference: String? {
@@ -406,5 +461,19 @@ struct ResultView: View {
             }
         }
         return row[b.count]
+    }
+}
+
+/// One line for each older comparison, so that both orders can be compared.
+struct EarlierView: View {
+    let sessions: [ResultStore.Session]
+
+    var body: some View {
+        Section("Earlier Comparisons (CPU Time with ANE Allowed)") {
+            ForEach(sessions, id: \.folder) { session in
+                let change = session.cpuChange ?? 0
+                LabeledContent("First route · \(session.order.first?.title ?? "")", value: change == 0 ? "About the same" : "\(abs(change))% \(change < 0 ? "less" : "more")")
+            }
+        }
     }
 }

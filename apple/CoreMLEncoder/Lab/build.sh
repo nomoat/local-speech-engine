@@ -39,6 +39,7 @@ xcrun --sdk "$platform" swiftc -swift-version 5 -O -parse-as-library -module-nam
     -import-objc-header "$here/LabRun.h" "$here/LabApp.swift" "$tmp"/objects/*.o -lc++ \
     -framework Accelerate -framework CoreML -framework CoreVideo -framework Foundation -framework SwiftUI -framework UIKit \
     -o "$tmp/app/CoreMLLab"
+python3 "$here/icon.py" "$tmp/app"
 python3 - "$tmp/app/Info.plist" "$bundle" "$audio" "$supplement" "$commit" "$platform" <<'PY'
 import plistlib
 import sys
@@ -58,6 +59,7 @@ with open(path, "xb") as file:
         "CFBundleSupportedPlatforms": ["iPhoneOS" if platform == "iphoneos" else "iPhoneSimulator"],
         "MinimumOSVersion": "18.0",
         "LSRequiresIPhoneOS": True,
+        "CFBundleIcons": {"CFBundlePrimaryIcon": {"CFBundleIconFiles": ["AppIcon60x60"]}},
         "UIDeviceFamily": [1],
         "UIRequiredDeviceCapabilities": ["arm64"],
         "UILaunchScreen": {},
