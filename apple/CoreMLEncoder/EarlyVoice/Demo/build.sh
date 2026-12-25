@@ -23,6 +23,12 @@ impo_digests=(b67654da59852bed5a5c2cd9702bad03104cb4afdf311980d7d10b1abe0759f9
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../../.." && pwd)
 digest() { shasum -a 256 "$1" | cut -d' ' -f1; }
+# Before the output folder is made, so that a refusal leaves nothing in a repository.
+outside() {
+    local at=$1
+    while [ ! -d "$at" ]; do at=$(dirname "$at"); done
+    if git -C "$at" rev-parse --git-dir >/dev/null 2>&1; then fail "Choose a folder outside any repository"; fi
+}
 # Copies Impo's three files to $tmp/impo, and accepts only the tested versions.
 impo_sources() {
     local i name
@@ -46,9 +52,9 @@ if [ "${2:-}" = mac ]; then
         [[ "$value" =~ ^[0-9a-f]{64}$ ]] || fail "a SHA-256 needs 64 lowercase hexadecimal digits"
     done
     impo=$(cd "$3" && pwd)
+    outside "$1"
     mkdir -p "$1"
     out=$(cd "$1" && pwd)
-    if git -C "$out" rev-parse --git-dir >/dev/null 2>&1; then fail "Choose a folder outside any repository"; fi
     if [ -n "$(ls -A "$out")" ]; then fail "$out is not empty"; fi
     # The library is built here, from the sources in this folder. They must be those
     # of the fixed revision. Only this folder, Demo, can differ.
@@ -110,9 +116,9 @@ for digest in "$library_digest" "$audio" "$supplement"; do
 done
 library=$(cd "$3/$platform" && pwd)
 impo=$(cd "$5" && pwd)
+outside "$1"
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
-if git -C "$out" rev-parse --git-dir >/dev/null 2>&1; then fail "Choose a folder outside any repository"; fi
 app="$out/EarlyVoiceDemo-$platform.app"
 if [ -e "$app" ] || [ -L "$app" ]; then fail "$app already exists"; fi
 tmp=$(mktemp -d "$out/.build.XXXXXXXX")

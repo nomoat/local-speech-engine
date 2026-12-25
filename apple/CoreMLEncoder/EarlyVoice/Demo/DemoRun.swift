@@ -584,8 +584,11 @@ final class DemoRun: @unchecked Sendable {
             let reason = refusal(failure)
             if reason != nil { voice?.unload() }
             if record.reuse?.result == "checked" { record.reuse?.result = "unused" }
+            // Read first. A value of the record on the right of `record.cpu?.x =` would be
+            // read while the record is being changed, and that ends the process.
+            let prepared = !record.preparations.isEmpty
             record.cpu?.audio = start > 0 ? Measure.cpu - cpuAtAudio : nil
-            record.cpu?.includesPreparation = !record.preparations.isEmpty
+            record.cpu?.includesPreparation = prepared
             record.memory?.atEnd = Measure.memory
             return reason
         }
