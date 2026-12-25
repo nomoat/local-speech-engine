@@ -4,6 +4,8 @@ This runs the real 24-block streaming encoder through Core ML, to find out wheth
 
 **Start with the [single-prediction encoder](State/README.md).** It is the recommended candidate: one Core ML prediction for each 160 ms, instead of the 25 described on this page. On one M5 Pro Mac it used about 65% less process CPU time than the product engine. This page has the 25-segment experiment, which came first, and the parts that both share.
 
+**To start speech while the model still loads,** see [EarlyVoice](EarlyVoice/README.md). It has a separate [test app](EarlyVoice/Demo/README.md) for manual checks. Tested on one Mac and in a simulator, not on an iPhone.
+
 | | 25 segments, this page | [Single prediction](State/README.md) |
 |---|---|---|
 | Predictions for each 160 ms | 25 | 1 |

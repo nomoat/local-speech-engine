@@ -2,7 +2,35 @@
 
 The first load of the [single-prediction encoder](../State/README.md) can take long on a new device. This experiment lets speech start on the CPU engine at once, while the encoder is prepared on another thread. A new utterance uses the Neural Engine route only if it is ready by then.
 
-**Status: an experiment.** The version before the faster rebuild was built and partly tested on a Mac. This version was not built or tested yet. Off by default, not in the SDK, the product or the [lab app](../Lab/README.md). There is a [test app for the iPhone](Demo/README.md), but no iPhone result. It does not make the load faster.
+**Status: an experiment that passed its tests on one M5 Pro Mac, at `915b8cf`.** Off by default, not in the SDK, the product or the [lab app](../Lab/README.md). It does not make the load faster. There is a [test app for the iPhone](Demo/README.md), which so far ran only in a simulator. **There is no iPhone result.**
+
+## Results on one Mac at `915b8cf`
+
+Other programs were running, so the times are only a guide. They say nothing about the speed, the memory or the energy use of an iPhone. "Core ML" means that the CPU and the Neural Engine were allowed. Which hardware ran each prediction was not checked here.
+
+**A 61.53 s recording in real time,** through the pipeline and voice detection of Impo. Each run gave 136 text updates, each equal to the reference of the engine that its utterance used.
+
+| Run | Process CPU | Longest wait of audio | Notes |
+|---|---|---|---|
+| Cold start: empty app cache, prepared from second 0 | 7.94 s, with the preparation | 0.73 s | First text at 0.74 s, model ready at 12.5 s. Utterance 1 used the CPU engine, 2 and 3 Core ML. |
+| Prepared before, turned off at 20 s and allowed at 21 s | 5.42 s, without the preparation | 0.70 s | 124 groups rebuilt in 657 ms |
+| Prepared before, with an injected failure, a timeout, an unload and three new preparations | 10.48 s, with those three | 1.63 s | The timeout itself waits 1 s |
+
+"Cold" is the cache of the app. System caches were not cleared.
+
+**The rebuild after about 25 s of speech** (156 groups), median of eight rounds in balanced order. The old way took 2,136 ms and 2,730 ms of process CPU. The default of four threads took 884 ms and 2,264 ms. The histories and the next output were the same byte for byte, for 14 lengths from 0 to 200 groups. A real Core ML encoder with an injected failure at this point needed 929 ms.
+
+**One recording of 16 min 51.84 s, once, in real time,** made of seven synthetic Chinese and English recordings with silence between them. It is not a real meeting.
+
+- All 54 utterances ended, with the same cuts as the reference. None was empty, and no audio was dropped.
+- All 2,400 text updates were equal to the reference of the engine in use: the CPU engine for utterance 1, Core ML for 2 to 54.
+- The longest wait was 1.09 s. The process used 57.33 s of CPU time, 5.7% of one core, with the cold preparation and without system services.
+- 13 of 1,125 characters were wrong in Chinese, as with either engine alone. In English, 236 of 1,730 words were wrong, against 236 with Core ML alone and 242 with the CPU engine alone. This does not show which one is more accurate.
+- **Memory:** the peak footprint was 333 MiB, with two copies of the audio of about 31 MiB each. The cold 61.53 s run had 274 MiB. About 193 MiB of Core ML memory comes on top of both.
+
+**Also passed:** 19 switches inside an utterance and 18 more in the long recording with real Core ML, stops during a real load, damaged or foreign files, and address and thread sanitizers. Under the sanitizers, 22 of the 25 switch tests ran.
+
+**Not covered:** an iPhone, suspension by the system, a full disk, real meetings, and repeated long runs.
 
 ## How it works
 
@@ -12,18 +40,18 @@ The first load of the [single-prediction encoder](../State/README.md) can take l
 |---|---|
 | An utterance starts | It takes the Core ML encoder if that is allowed and ready, else the CPU engine. It never moves from the CPU engine to Core ML. |
 | A prediction fails, or takes longer than one second | The CPU engine rebuilds its history from the inputs that were kept, then computes the failed group. The Core ML encoder is given up until someone prepares it again. |
-| The app leaves the foreground | The same change at the next group, but the model stays. New utterances use it after the app returns. |
+| `lstx_allow(false)`, which an app must call when it leaves the foreground | The same change at the next group, but the model stays. New utterances use it after `lstx_allow(true)`. |
 | More than 800 rows | The same change. The model stays. |
 | Memory pressure | `lstx_unload` gives up the model. |
 
-- **Text** only grows. The decoder is not repeated, so nothing is lost or said twice. The text of a mixed utterance can differ from both pure engines.
+- **Text** only grows. The decoder is not repeated, so a failure that the library can handle does not lose or repeat text. The tests found no exception. The text of a mixed utterance can differ from both pure engines.
 - **The price of a failure is a pause.** The rebuild repeats the encoder for that utterance so far. The recording and the voice detection go on, and the audio waits. `replayMs` has the time. A normal run has no double work.
-- **The rebuild** takes 16 groups at a time through one encoder block before the next block, on up to four threads. The plain way takes each group through all blocks, and so reads all weights again for each one. Every group still has its own four rows, and attention runs in the same order, so the history must be the same bit for bit. `early-voice-replay-tests` checks this. The code is in the engine behind `ASR_EARLY_VOICE_EXPERIMENT`, which only this folder defines.
+- **The rebuild** takes 16 groups at a time through one encoder block before the next block, on up to four threads. The plain way takes each group through all blocks, and so reads all weights again for each one. Every group still has its own four rows, and attention runs in the same order, so the history is meant to be the same bit for bit. `early-voice-replay-tests` checks this. The code is in the engine behind `ASR_EARLY_VOICE_EXPERIMENT`, which only this folder defines.
 - **`finishedSegments`** does not count the last utterance until the next one starts or the recognizer is closed. The encoder does not see the end of an utterance.
 - **One worker thread** for the whole process prepares, predicts and releases the model. A call that never returns therefore costs one thread and one model, and a new preparation is refused as `LSTX_BUSY` until it ends.
 - **A stop during the load** returns at once. The late model is released and never used.
 
-**A crash inside Core ML still ends the process.** Nothing in the process can prevent that. An app must save its recording independently, and should not prepare the encoder automatically after a start that ended this way.
+**A crash inside Core ML still ends the process.** Nothing in the process can prevent that. This is different from an error that Core ML reports, which only moves the utterance to the CPU engine. After a crash, audio and text that were not saved yet can be lost. An app must save its recording independently, and should not prepare the encoder automatically after a start that ended this way.
 
 ## Use
 
@@ -84,5 +112,6 @@ STATE=(--supplement "$SUPPLEMENT" --sha256 "$SHA256" --cache "$CACHE")
 - Only for input that ends an utterance after 30 s, on iOS 18 or later. The SDK supports iOS 17.
 - `lstx_allow(false)` stops new predictions, but one that already runs can still finish. What the system does with it in the background is not known. There is no [entitlement for background inference](../README.md#iphone).
 - If the process is suspended during a prediction, the wait can count as a timeout. The text goes on, but the encoder must be prepared again.
-- The limit of one second and the lower priority of the preparation are first guesses, not measured.
-- The CPU history is released while Core ML has an utterance. But a prepared model and its state stay in memory while the CPU engine works after a return from the background. Peak memory is not measured.
+- The limit of one second and the lower priority of the preparation are first guesses. Other values were not compared.
+- The CPU history is released while Core ML has an utterance. But a prepared model and its state stay in memory while the CPU engine works after `lstx_allow(false)`, until `lstx_unload`. Memory on an iPhone is not measured.
+- Recognition in the background was not tested with either engine.
