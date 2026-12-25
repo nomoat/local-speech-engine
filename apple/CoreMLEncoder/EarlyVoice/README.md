@@ -56,7 +56,7 @@ Each part needs its own new folder outside any repository.
 The tool runs a recording through the real pipeline and voice detection of Impo:
 
 ```sh
-"$OUT/tool/early-voice" "$DATA" "$PCM" --text "$OUT/cpu.txt" > "$OUT/cpu.json"
+"$OUT/tool/early-voice" "$DATA" "$PCM" --text "$OUT/cpu.jsonl" > "$OUT/cpu.json"
 STATE=(--supplement "$SUPPLEMENT" --sha256 "$SHA256" --cache "$CACHE")
 "$OUT/tool/early-voice" "$DATA" "$PCM" "${STATE[@]}" --prepare-at 0 > "$OUT/cold.json"
 "$OUT/tool/early-voice" "$DATA" "$PCM" "${STATE[@]}" --ready --throw-at 30 > "$OUT/failure.json"
@@ -64,7 +64,12 @@ STATE=(--supplement "$SUPPLEMENT" --sha256 "$SHA256" --cache "$CACHE")
 "$OUT/tool/early-voice" "$DATA" "$PCM" "${STATE[@]}" --ready --revoke-at 20 --allow-at 21 > "$OUT/background.json"
 ```
 
-- **Reports** have times and counts but no text. `--text` writes the transcript to a new private file.
+- **Input** arrives in blocks of 32 ms, as in the lab app.
+- **Reports** have times and counts but no text. `beginSample` and `endSample` are exact positions in the audio. Names with `elapsed` are real time since the audio started. The state is read about every 128 ms of queued audio.
+- **`--text`** writes every text update to a new private file, without times, so `diff` can compare two runs. It must not exist, and a link is refused.
+- **CPU time** covers the whole process from the first audio to the last text, with the pipeline and this tool, but no system services such as `aned`. `--ready` prepares before that, and `readySeconds` has the time. With `--prepare-at`, the preparation runs beside the speech and its CPU time is included. Do not mix the two. `openMs` is the time to open and check the data files.
+- **Time of a control:** the audio that was put into the queue, not what the encoder has reached. With `--fast`, all audio is queued long before it is recognized, so a control comes much earlier in the speech than its second says. Use real time to hit a certain moment.
+- **`--ready`** gives up after 300 s, or after `--ready-timeout`.
 - **A failure hits the next prediction,** so choose a second in the middle of an utterance that the Core ML encoder has. `recentSegments` shows which engine did what.
 - **Not a comparison:** a run can mix both engines. Use the [lab app](../Lab/README.md) or [`coreml-state`](../State/README.md) for CPU numbers.
 
