@@ -2,7 +2,16 @@
 
 A small app that compares the CPU engine with the Core ML encoder on one prepared recording. It is an experiment for a personal development signature, not a product. It has no microphone, network, account, sharing or background use.
 
-**Status:** at `fc83c2c` the device and simulator builds linked, 38 of 38 checks of the run logic passed on a Mac, and all 6 groups of interface checks passed in a simulator. **There are no iPhone results**: signing, preparation time, CPU, Neural Engine use, heat and energy are open. The icon, the reversed comparison, the list of earlier comparisons and the new messages came later and are not tested yet.
+**Status:** at `1ec6866` the unsigned device and simulator builds passed, and so did all 8 groups of simulator checks. **There are no iPhone measurements.**
+
+| Checked | How |
+|---|---|
+| Try-out of both routes | Simulator, with the build for the full recording |
+| Both orders, stop, background, continue, restart, damaged files, largest text | Simulator, with the first 12 seconds as input, to save time |
+| CPU conclusion and earlier comparisons, which only a device shows | A changed copy in the simulator, with invented numbers. This tests the display, not performance. |
+| Run logic, 38 of 38 checks | Mac, at `fc83c2c`. This code has not changed since. |
+
+Draw conclusions only from valid, manually started comparisons on a device.
 
 The home screen name is **ANE Speech**. The build draws the icon, a waveform, with `icon.py`.
 
@@ -32,7 +41,7 @@ The app only reads this folder. The system can clear `Caches` when storage is sh
 The app does nothing until someone taps **Start Comparison**. It then runs the CPU engine and Core ML with CPU and Neural Engine allowed, one after the other, in real time.
 
 - **Stop or background:** the current run ends and never counts. Finished runs stay. **Resume Comparison** runs only what is missing.
-- **More:** a new comparison in the reversed order, one route alone, or a try-out of both routes. Each route then uses the first 10.24 seconds, plus the time to prepare. A try-out never enters a comparison.
+- **More:** a new comparison in the reversed order, or one route alone. Both use the full recording. Only the try-out uses the first 10.24 seconds, once for each route, and it never enters a comparison.
 - **Screen:** it does not lock by itself during a run. The earlier setting returns afterwards.
 
 The first Core ML run restores and compiles the models. Later runs reuse them if the supplement, the system version and every compiled file are unchanged. Every run first checks the digests of `input.pcm` and `encoder.supplement`, and the engine checks the eight data files, also when the models are cached. Damaged input ends the run and leaves a valid cache alone. If the models themselves do not match, the app deletes its own cache, `Library/Caches/CoreMLLab`, and prepares them again. This needs about 390 MiB free for a short time, and 195 MiB afterwards.

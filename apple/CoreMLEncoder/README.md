@@ -8,9 +8,8 @@ This runs the real 24-block streaming encoder through Core ML, to find out wheth
 |---|---|
 | `d282c18` | Export, accuracy, real-time CPU and a hardware trace. Reference for the Mac numbers below. |
 | `a39bcf9` | The small supplement: all files rebuilt without a difference, 90 of 90 fault cases refused |
-| `fc83c2c` | The shared runner gives the same text. The [iPhone lab app](Lab/README.md) builds, and its flow works in a simulator. |
-
-Later changes to the lab app's interface are not tested yet.
+| `fc83c2c` | The shared runner gives the same text |
+| `1ec6866` | The [iPhone lab app](Lab/README.md) builds, and its flow works in a simulator |
 
 ## Mac results at `d282c18`
 
@@ -125,6 +124,8 @@ Report ANE use only if a trace shows it for these models.
 ## iPhone
 
 `build.sh` also builds `libCoreMLEncoderExperiment.a` for iOS 18. It has the SDK functions, `CoreMLSegments`, `openSegmentRecognizer` and `restorePackages`. It exists to prove that the code builds for a device. Do not link it with the product SDK, because the symbols collide. [Lab](Lab/README.md) is a small app for manual measurements. Another app calls `restorePackages`, then `compileSegments`, on a background queue, and can use `runBenchmark` for the same report as the command line tool. A `Step` callback gives progress and can stop the work. Both refuse the main thread. The app chooses the folder and excludes it from backup.
+
+**Background use is not covered.** From iOS and iPadOS 27, an app needs the [Background Inference entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.background-tasks.continued-processing.inference) for any Neural Engine access in the background, also outside a `BGContinuedProcessingTask`. The entitlement does not promise unlimited background time. This experiment runs in the foreground only and does not request it. Background recording needs its own device tests and keeps the CPU engine as a fallback.
 
 ## Next steps, depending on the results
 
