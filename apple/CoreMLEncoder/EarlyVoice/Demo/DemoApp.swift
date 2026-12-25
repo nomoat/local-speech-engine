@@ -22,13 +22,19 @@ final class Demo: ObservableObject {
     @Published private(set) var isEarlier = false
     /// The last launch left a record that cannot be read, so the one on screen is older.
     @Published private(set) var leftUnreadable = false
+    /// Leave the model loaded for a short time after a run that went well. Off at
+    /// each launch, and never saved.
+    @Published var keep = false { didSet { if !keep { session.release(by: "choice") } } }
+    @Published private(set) var model = DemoSession.Status()
+    /// The runs of this launch that ended, newest first.
+    @Published private(set) var history: [Record] = []
 
     let identity: [String: String]
     let configured: Bool
     private let input: Input
     private let store: Store
     private var run: DemoRun?
-    private var voice: EarlyVoice?
+    private var session: DemoSession! // Set once, at the end of init.
     private var idleTimerWasDisabled = false
 
     init() {
@@ -50,8 +56,13 @@ final class Demo: ObservableObject {
         store = Store(folder: support.appendingPathComponent("EarlyVoiceDemo"))
         (record, leftUnreadable) = store.recover()
         isEarlier = record != nil
+        session = DemoSession(input: input, store: store) { [weak self] in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.showModel() } }
+        }
         refresh()
     }
+
+    private func showModel() { model = session.status }
 
     func refresh() {
         guard !isRunning else { return }
@@ -60,15 +71,18 @@ final class Demo: ObservableObject {
     }
 
     func start(accelerated: Bool) {
+        let tapped = Monotonic.now // Before anything else, for the time from the tap.
         refresh()
         guard !isRunning, configured, missing.isEmpty, UIApplication.shared.applicationState == .active else { return }
+        session.setActive(true)
+        // A new record for each run. Nothing of the last one is in it.
         let first = Record(identity: identity, accelerated: accelerated)
         // Reads the state when it is drawn, so an old one never replaces a stop.
-        let run = DemoRun(input: input, store: store, voice: voice, record: first) { [weak self] in
+        let run = session.start(record: first, keep: keep && accelerated, tapped: tapped) { [weak self] in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.show() } }
         }
         self.run = run
-        record = first
+        record = run.current
         isRunning = true
         isStopping = false
         saveFailed = false
@@ -78,8 +92,11 @@ final class Demo: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = true
         Task {
             let result = await Task.detached(priority: .userInitiated) { await run.perform() }.value
-            voice = result.voice
-            record = result.record
+            // Takes the model only if nothing refused it while the run closed.
+            session.finish(run, result)
+            record = run.current
+            history.insert(run.current, at: 0)
+            showModel()
             saveFailed = !result.saved
             self.run = nil
             isRunning = false
@@ -97,7 +114,11 @@ final class Demo: ObservableObject {
     }
     func useCPU() { change { $0.turnOff(.user) } }
     func useCoreML() { change { $0.turnOn() } }
-    func memoryWarning() { change { $0.turnOff(.memory) } }
+    func memoryWarning() {
+        change { $0.turnOff(.memory) } // Also refuses to keep the model, in every phase.
+        session.release(by: "memory")
+    }
+    func releaseModel() { session.release(by: "user") }
     func stop() {
         change { $0.stop(.stopped) }
         isStopping = isRunning
@@ -106,8 +127,21 @@ final class Demo: ObservableObject {
     /// Waits for one small file, because the system can suspend the app right after this.
     func enteredBackground() {
         change { $0.stop(.background) }
+        session.setActive(false, reason: "background")
         isStopping = isRunning
         run?.save()
+    }
+
+    /// A call, the control centre or the app switcher. The run goes on, as before,
+    /// but no model stays loaded after it.
+    func resignedActive() {
+        run?.refuseToKeep("inactive")
+        session.setActive(false)
+    }
+
+    func becameActive() {
+        session.setActive(true)
+        refresh()
     }
 }
 
@@ -117,13 +151,24 @@ struct DemoView: View {
     var body: some View {
         NavigationStack {
             List {
-                if demo.isRunning { controls } else { introduction }
+                if demo.isRunning { controls } else {
+                    introduction
+                    if demo.configured, demo.missing.isEmpty { modelChoice }
+                }
                 if demo.leftUnreadable {
                     Section { Text("The last interrupted record was unreadable and was saved separately. Any results below are from an earlier run.") }
                 }
                 if let record = demo.record {
                     RecordView(record: record, isRunning: demo.isRunning, saveFailed: demo.saveFailed, isEarlier: demo.isEarlier,
                                isOtherBuild: record.identity != demo.identity)
+                }
+                if demo.history.count > 1 {
+                    Section("Runs This Session") {
+                        ForEach(Array(demo.history.enumerated()), id: \.element.run) { index, record in
+                            Text("Run \(demo.history.count - index) · \(RecordView.kind(record)), \(RecordView.outcome(record)). Tap to first text \(RecordView.optional(record.timing?.tapToFirstText))")
+                                .font(.subheadline)
+                        }
+                    }
                 }
                 Section {} footer: { Text(limits) }
             }
@@ -132,7 +177,8 @@ struct DemoView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in demo.enteredBackground() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in demo.memoryWarning() }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in demo.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in demo.resignedActive() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in demo.becameActive() }
     }
 
     private var limits: String {
@@ -163,6 +209,29 @@ struct DemoView: View {
                 Text("Playback is silent. Keep the app in the foreground or the run will stop.")
             }
         }
+    }
+
+    @ViewBuilder private var modelChoice: some View {
+        Section {
+            Toggle("Keep Model for 20 Seconds", isOn: $demo.keep)
+            if let until = demo.model.keptUntil {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    Text("The model will be released in about \(max(0, Int((until - Monotonic.now).rounded(.up)))) s. Tap Start before then to try to reuse it.")
+                }
+                Button("Release Now") { demo.releaseModel() }
+            } else if let reason = demo.model.releaseReason {
+                Text(Self.release(reason, seenAfter: demo.model.releaseSeenAfter)).font(.subheadline)
+            }
+        } footer: {
+            Text("Off by default for each session. Keeping the model uses memory. Runs start manually. The app releases the model after 20 seconds, on backgrounding, interruption or memory pressure, or when you choose CPU only or turn this off.")
+        }
+    }
+
+    /// A request and its end are two events. The memory is a third, which the app cannot see.
+    private static func release(_ reason: String, seenAfter: Double?) -> String {
+        let why = RecordView.why(reason)
+        guard let seenAfter else { return "Release requested (\(why)). The model thread has yet to finish. If you start now, the CPU will go first." }
+        return "Model released (\(why)). The model thread was seen to finish \(String(format: "%.1f", seenAfter)) s after the request. The system decides when to reclaim memory."
     }
 
     @ViewBuilder private var controls: some View {
@@ -208,7 +277,13 @@ struct RecordView: View {
                 if saveFailed { Label("Could not save this run. Check available storage. Earlier results are unchanged.", systemImage: "exclamationmark.triangle") }
                 else if record.failedCheckpoints > 0 && record.outcome != .ended { Text("Results saved. Missed checkpoints · \(record.failedCheckpoints).") }
             }
-            LabeledContent("First text", value: firstText)
+            LabeledContent("Core ML model", value: Self.kind(record))
+            if let note = reuseNote { Text(note).font(.subheadline).foregroundStyle(.secondary) }
+            if !isRunning, let retention = record.retention, retention.requested {
+                Text(retention.kept ? "Model kept for up to 20 seconds." : "Model released (\(Self.why(retention.reason))).").font(.subheadline).foregroundStyle(.secondary)
+            }
+            LabeledContent("Tap to first text", value: Self.optional(record.timing?.tapToFirstText))
+            LabeledContent("Audio to first text", value: firstText)
             LabeledContent("Text updates", value: "\(record.textUpdates)")
             if isRunning {
                 LabeledContent("Active engine", value: route)
@@ -217,6 +292,7 @@ struct RecordView: View {
                 LabeledContent("Peak audio backlog", value: seconds(record.longestWaitSeconds))
             }
         }
+        if record.timing != nil { measurements }
         if record.accelerated {
             Section("Core ML Setup") {
                 Text(preparation)
@@ -240,6 +316,94 @@ struct RecordView: View {
         }
     }
 
+    /// Schema 2 only. A value that was not taken shows as such, never as zero.
+    @ViewBuilder private var measurements: some View {
+        Section {
+            LabeledContent("Audio check", value: Self.optional(record.timing?.audioCheck))
+            LabeledContent(record.timing?.engineWasOpen == true ? "Check open engine" : "Open CPU engine", value: Self.optional(record.timing?.open))
+            LabeledContent("Tap to audio", value: Self.optional(record.timing?.tapToAudio))
+            LabeledContent("CPU before audio", value: Self.optional(record.cpu?.beforeAudio))
+            if let ready = record.cpu?.audioUntilReady {
+                LabeledContent("CPU until ready", value: Self.optional(ready) + " (overlaps transcription)")
+            }
+            LabeledContent("CPU during audio", value: Self.optional(record.cpu?.audio) + (record.cpu?.includesPreparation == true ? " (includes setup)" : ""))
+        } header: { Text("Timings") } footer: {
+            Text("All intervals use the same monotonic clock. Process CPU excludes system services and does not measure energy.")
+        }
+        Section {
+            LabeledContent("At tap", value: Self.memory(record.memory?.atTap))
+            LabeledContent("At audio start", value: Self.memory(record.memory?.atAudio))
+            if record.memory?.atReady != nil { LabeledContent("First seen ready", value: Self.memory(record.memory?.atReady)) }
+            LabeledContent("Peak (sampled about once a second)", value: Self.memory(record.memory?.highest))
+            LabeledContent("At end", value: Self.memory(record.memory?.atEnd))
+        } header: { Text("Memory") } footer: {
+            Text("Process memory footprint. The system reports neural memory inside and outside the footprint separately. Keep these figures separate.")
+        }
+    }
+
+    private var reuseNote: String? {
+        guard let reuse = record.reuse, reuse.result != "reused" else { return nil }
+        return "Could not reuse the previous model (\(Self.why(reuse.result)))."
+    }
+
+    /// What the run really did, from what the library answered. Not a guess.
+    static func kind(_ record: Record) -> String {
+        guard record.accelerated else { return "CPU only, acceleration off" }
+        if record.reuse?.result == "reused" { return "Reused previous model" }
+        if record.preparations.contains(where: { $0.readyAt != nil }) { return "New load" }
+        if record.outcome == nil { return record.preparations.isEmpty ? "CPU first, waiting" : "Loading, CPU first" }
+        return record.preparations.isEmpty ? "CPU only, no load" : "CPU only, load incomplete"
+    }
+
+    static func outcome(_ record: Record) -> String {
+        switch record.outcome {
+        case .completed: return "Complete"
+        case .stopped: return "Stopped"
+        case .background: return "Backgrounded"
+        case .failed: return "Failed"
+        case .ended, nil: return "Interrupted"
+        }
+    }
+
+    static func optional(_ value: Double?) -> String {
+        guard let value else { return "Unavailable" }
+        return String(format: value < 10 ? "%.2f s" : "%.1f s", value)
+    }
+
+    static func memory(_ value: Record.Memory?) -> String {
+        guard let value else { return "Unavailable" }
+        let part = { (title: String, amount: Double?) in amount.map { String(format: ", %@ %.0f", title, $0) } ?? "" }
+        return String(format: "%.0f MiB", value.footprintMiB) + part("inside", value.neuralInsideMiB) + part("outside", value.neuralOutsideMiB)
+    }
+
+    static func why(_ reason: String) -> String {
+        switch reason {
+        case "expired": return "retention expired"
+        case "user": return "you tapped Release Now"
+        case "choice": return "you turned off retention"
+        case "cpuOnly": return "CPU-only run"
+        case "background": return "app went into the background"
+        case "inactive": return "app interrupted or inactive"
+        case "memory", "off-memory": return "memory warning"
+        case "notRequested", "end": return "retention off"
+        case "notReady": return "model not ready at end"
+        case "stopped": return "run stopped"
+        case "failed", "ended": return "run ended early"
+        case "warnings": return "missed checkpoints"
+        case "fallback": return "error during an utterance caused CPU fallback"
+        case "storage": return "results not saved"
+        case "data": return "data changed, missing, or unreadable"
+        case "supplement": return "supplement changed, missing, or invalid"
+        case "cache": return "model cache changed or unverified"
+        case "gone": return "model gone"
+        case "unverified": return "discarded a loaded model that had not been checked for this run"
+        case "unused": return "unused in this run"
+        case "off-user": return "you switched to CPU"
+        case "off-busy", "off-unavailable": return "Core ML unavailable for this run"
+        default: return "Unknown cause"
+        }
+    }
+
     private var firstText: String {
         guard let at = record.firstTextAt else { return "Pending" }
         let route = record.speech.first { $0.firstTextAt != nil }?.firstTextRoute
@@ -252,6 +416,7 @@ struct RecordView: View {
         switch record.outcome {
         case .completed:
             guard record.accelerated else { return "Finished on CPU only." }
+            if record.reuse?.result == "reused" { return "Finished. Reused the previous model without reloading it." }
             guard let first = record.preparations.first(where: { $0.readyAt != nil }), let updates = first.textUpdatesWhenSeen else {
                 return "Finished. The CPU handled all audio. Core ML readiness was never observed."
             }
@@ -280,8 +445,12 @@ struct RecordView: View {
         case .user: return "You switched to CPU."
         case .memory: return "Low memory. The CPU took over from Core ML."
         case .busy: return "The previous model is still loading or closing. Using CPU for now. Try again later."
-        case .unavailable: return "Setup could not start. Using CPU for now."
+        case .unavailable:
+            return record.controls.contains { $0.result == "unverified" } ? "Discarded an unchecked model. The CPU is still transcribing." : "Setup could not start. Using CPU for now."
         case nil: break
+        }
+        if record.reuse?.result == "reused" {
+            return record.modelState == "ready" || record.modelState == nil ? "Reused the previous model without setup." : "The previous model became unavailable. The CPU is still transcribing."
         }
         guard let last = record.preparations.last else { return "Waiting to start." }
         if let ready = last.readyAt {
