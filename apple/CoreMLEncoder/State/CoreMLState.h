@@ -22,6 +22,7 @@ public:
 
     void run(asr::Matrix& x, int previous) override;
     int blocks() const; // Blocks 0 to blocks() - 1 are in the model.
+    int rows() const;   // Length of the history, 25 rows a second.
     // Read back from the loaded model: "cpu", "ane", "all" or "gpu". This is what
     // Core ML may use, not what it used.
     std::string allowedUnits() const;
@@ -37,5 +38,5 @@ private:
     std::unique_ptr<Impl> impl;
 };
 
-double compileState(const std::string& packages, const std::string& output); // Milliseconds.
+double compileState(const std::string& packages, const std::string& output, const Step& step = {}); // Milliseconds.
 std::string planState(const std::string& compiledFolder, Units units);

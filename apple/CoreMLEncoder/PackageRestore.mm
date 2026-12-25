@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <chrono>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -20,9 +21,7 @@ namespace {
 using Bytes = std::vector<uint8_t>;
 using Clock = std::chrono::steady_clock;
 
-constexpr char kMagic[] = "ASRSEGS1";
 constexpr size_t kPrefix = 12; // Magic and header length.
-constexpr int64_t kMaxWeights = 16 << 20;
 constexpr int64_t kMaxOther = 1 << 20;
 constexpr int64_t kMaxSide = 4096; // Inputs or outputs of one matrix.
 constexpr int kSegments = asr::EncoderSegments::kCount;
@@ -87,20 +86,47 @@ std::string digest(const Bytes& data) {
     return result.hex();
 }
 
-void writeNew(const std::string& path, const Bytes& data) {
-    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    require(fd >= 0, std::string("cannot create a package file: ") + strerror(errno));
-    size_t done = 0;
-    int error = 0;
-    while (done < data.size() && !error) {
-        const auto n = write(fd, data.data() + done, data.size() - done);
-        if (n > 0) done += size_t(n);
-        else if (n == 0 || errno != EINTR) error = n == 0 ? EIO : errno;
+// Writes a new file from the start to the end.
+class NewFile {
+    int fd;
+    Digest hash;
+
+    static void check(bool ok) { require(ok, std::string("cannot write a package file: ") + strerror(errno)); }
+
+public:
+    double ms = 0;
+
+    explicit NewFile(const std::string& path) : fd(open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)) {
+        check(fd >= 0);
     }
-    if (!error && fsync(fd) != 0) error = errno;
-    if (close(fd) != 0 && !error) error = errno;
-    require(!error, std::string("cannot write a package file: ") + strerror(error));
-}
+    ~NewFile() {
+        if (fd >= 0) close(fd);
+    }
+    NewFile(const NewFile&) = delete;
+    NewFile& operator=(const NewFile&) = delete;
+
+    void add(const uint8_t* data, size_t count) {
+        hash.add(data, count);
+        const auto start = Clock::now();
+        while (count) {
+            const auto n = write(fd, data, count);
+            if (n < 0 && errno == EINTR) continue;
+            if (n == 0) errno = EIO;
+            check(n > 0);
+            data += n;
+            count -= size_t(n);
+        }
+        ms += since(start);
+    }
+    // Returns the digest of everything that was written.
+    std::string finish() {
+        const auto start = Clock::now();
+        check(fsync(fd) == 0);
+        check(close(std::exchange(fd, -1)) == 0);
+        ms += since(start);
+        return hash.hex();
+    }
+};
 
 // Checked access to the JSON header.
 template <typename T> T* as(id value, const char* what) {
@@ -115,24 +141,48 @@ int64_t integer(id value, int64_t low, int64_t high, const char* what) {
     return number.longLongValue;
 }
 
-// The only paths that are ever written, in the order of the supplement.
-std::vector<std::string> expectedPaths() {
-    std::vector<std::string> result;
-    for (int i = 0; i < kSegments; ++i) {
-        char name[32];
-        snprintf(name, sizeof(name), "segment_%02d.mlpackage/", i);
+struct Format {
+    const char* magic;
+    int64_t maxWeights;
+    // The only paths that are ever written, in the order of the supplement.
+    std::vector<std::string> paths;
+    // Matrices in the weights of each package.
+    std::vector<size_t> matrices;
+};
+Format format(SupplementKind kind) {
+    const bool state = kind == SupplementKind::state;
+    Format result{state ? "ASRSTAT1" : "ASRSEGS1", (state ? 256 : 16) << 20, {}, {}};
+    for (int i = 0; i < (state ? 1 : kSegments); ++i) {
+        char name[32] = "encoder.mlpackage/";
+        if (!state) snprintf(name, sizeof(name), "segment_%02d.mlpackage/", i);
         for (const char* file : {"Manifest.json", "Data/com.apple.CoreML/model.mlmodel", "Data/com.apple.CoreML/weights/weight.bin"})
-            result.push_back(std::string(name) + file);
+            result.paths.push_back(std::string(name) + file);
+        result.matrices.push_back(state ? 24 * 8 : (i ? 5 : 0) + (i < kSegments - 1 ? 3 : 0));
     }
-    result.push_back("manifest.json");
+    result.paths.push_back("manifest.json");
     return result;
 }
 
-struct MatrixSource {
-    int64_t at, offset, inputs, outputs;
-    int shard;
+// The attention projection of the stateful model has its rows in another order,
+// without the padding of queries and keys. As query_order in export_state.py.
+constexpr int64_t kQueryInputs = asr::kAcoustic, kQueryOutputs = 3 * asr::kHidden;
+std::vector<int> queryOrder() {
+    std::vector<int> result;
+    for (int part = 0; part < 2; ++part)
+        for (int half : {0, 64})
+            for (int head = 0; head < 8; ++head)
+                for (int i = 0; i < 55; ++i) result.push_back(part * asr::kHidden + head * 128 + half + i);
+    for (int i = 2 * asr::kHidden; i < 3 * asr::kHidden; ++i) result.push_back(i);
+    return result;
+}
+constexpr int64_t kQueryRows = 2 * 2 * 8 * 55 + asr::kHidden;
 
-    int64_t denseBytes() const { return inputs / 2 * outputs; }
+struct MatrixSource {
+    int64_t at, offset, inputs, outputs; // As stored in the shard.
+    int shard;
+    bool query = false; // Written in the query order.
+
+    int64_t denseBytes() const { return inputs / 2 * (query ? kQueryRows : outputs); }
     int64_t tiles() const { return (outputs + 31) / 32; }
     int64_t tileBytes() const { return 16 * inputs + 256; } // Codes, then 32 scales and 32 offsets.
 };
@@ -159,11 +209,12 @@ Bytes readTrusted(const std::string& path, const std::string& expected) {
     return content;
 }
 
-Supplement readSupplement(const std::string& path, const std::string& expected) {
+Supplement readSupplement(const std::string& path, const std::string& expected, SupplementKind kind) {
+    const auto format = ::format(kind);
     Supplement result;
     result.content = readTrusted(path, expected);
     const auto& content = result.content;
-    require(memcmp(content.data(), kMagic, 8) == 0, "unsupported supplement format");
+    require(memcmp(content.data(), format.magic, 8) == 0, "unsupported supplement format");
     const size_t length = size_t(content[8]) | size_t(content[9]) << 8 | size_t(content[10]) << 16 | size_t(content[11]) << 24;
     require(length <= content.size() - kPrefix, "damaged supplement: header length");
     result.payload = kPrefix + length;
@@ -175,22 +226,25 @@ Supplement readSupplement(const std::string& path, const std::string& expected) 
     require(sources.count == NSUInteger(lst_file_count()), "the supplement was made from different data");
     for (int i = 0; i < lst_file_count(); ++i)
         require([sources[@(lst_file(i)->name)] isEqual:@(lst_file(i)->sha256)], "the supplement was made from different data");
-    require([as<NSDictionary>(header[@"settings"], "settings")[@"weights"] isEqual:@"int4"], "unsupported weight type");
+    auto* settings = as<NSDictionary>(header[@"settings"], "settings");
+    require([settings[@"weights"] isEqual:@"int4"], "unsupported weight type");
+    if (kind == SupplementKind::state)
+        require([settings[@"blocks"] isEqual:@"24"] && [settings[@"cache"] isEqual:@"shift"] && [@[ @"800", @"1280" ] containsObject:settings[@"rows"] ?: @""],
+                "unsupported stateful model in the supplement");
 
-    const auto paths = expectedPaths();
+    const auto& paths = format.paths;
     auto* files = as<NSArray>(header[@"files"], "files");
     require(files.count == paths.size(), "damaged supplement: file count");
     int64_t payload = 0;
+    int queries = 0;
     for (size_t i = 0; i < paths.size(); ++i) {
         auto* file = as<NSDictionary>(files[i], "file");
         require([file[@"path"] isEqual:@(paths[i].c_str())], "damaged supplement: file path");
         const bool weights = paths[i].ends_with("/weight.bin");
         Entry entry{paths[i], as<NSString>(file[@"sha256"], "digest").UTF8String ?: "",
-                    integer(file[@"bytes"], 1, weights ? kMaxWeights : kMaxOther, "file size"), 0, {}};
+                    integer(file[@"bytes"], 1, weights ? format.maxWeights : kMaxOther, "file size"), 0, {}};
         auto* matrices = as<NSArray>(file[@"matrices"], "matrices");
-        const int segment = int(i / 3);
-        const size_t count = weights ? (segment ? 5 : 0) + (segment < kSegments - 1 ? 3 : 0) : 0;
-        require(matrices.count == count, "damaged supplement: matrix count");
+        require(matrices.count == (weights ? format.matrices[i / 3] : 0), "damaged supplement: matrix count");
         int64_t end = 0;
         entry.rest = entry.bytes;
         for (id value in matrices) {
@@ -199,6 +253,13 @@ Supplement readSupplement(const std::string& path, const std::string& expected) 
             m.inputs = integer(item[@"inputs"], 4, kMaxSide, "matrix inputs");
             m.outputs = integer(item[@"outputs"], 1, kMaxSide, "matrix outputs");
             require(m.inputs % 4 == 0, "damaged supplement: matrix inputs");
+            if (kind == SupplementKind::state) {
+                NSString* order = as<NSString>(item[@"order"], "matrix order");
+                m.query = [order isEqual:@"query"];
+                require(m.query || [order isEqual:@"stored"], "damaged supplement: matrix order");
+                require(!m.query || (m.inputs == kQueryInputs && m.outputs == kQueryOutputs), "damaged supplement: matrix order");
+                queries += m.query;
+            }
             m.shard = int(integer(item[@"shard"], 0, kShards - 1, "matrix shard"));
             // The upper bound against the shard size follows when it is open.
             m.offset = integer(item[@"offset"], 0, INT32_MAX, "matrix offset");
@@ -212,6 +273,7 @@ Supplement readSupplement(const std::string& path, const std::string& expected) 
         payload += entry.rest;
         result.entries.push_back(std::move(entry));
     }
+    require(queries == (kind == SupplementKind::state ? 24 : 0), "damaged supplement: matrix order");
     require(uint64_t(payload) == content.size() - result.payload, "damaged supplement: length");
     return result;
 }
@@ -246,9 +308,10 @@ std::vector<std::unique_ptr<File>> openShards(const std::string& folder, const S
 
 // Tiles hold 32 outputs, and two bytes with four inputs for each. The package
 // has plain rows. Flipping the top bit of a code subtracts its offset of eight.
-void copyMatrix(const MatrixSource& m, const File& shard, Bytes& tile, uint8_t* to) {
-    require(m.tiles() * m.tileBytes() <= shard.size - m.offset, "damaged supplement: matrix offset");
+void readMatrix(const MatrixSource& m, const File& shard, Bytes& tile, Bytes& result) {
     tile.resize(size_t(m.tileBytes()));
+    result.resize(size_t(m.inputs / 2 * m.outputs));
+    uint8_t* to = result.data();
     const auto stride = size_t(m.inputs / 2);
     for (int64_t t = 0; t < m.tiles(); ++t) {
         shard.read(tile.data(), tile.size(), m.offset + t * m.tileBytes());
@@ -270,15 +333,18 @@ void copyMatrix(const MatrixSource& m, const File& shard, Bytes& tile, uint8_t* 
 void verifySupplement(const std::string& path, const std::string& expected) { readTrusted(path, expected); }
 
 RestoreReport restorePackages(const std::string& data, const std::string& path, const std::string& expected, const std::string& output,
-                              const Step& step) {
+                              const Step& step, SupplementKind kind) {
     @autoreleasepool {
 #if TARGET_OS_IPHONE
         require(!NSThread.isMainThread, "restore packages on a background thread");
 #endif
         RestoreReport report;
         auto start = Clock::now();
-        const auto supplement = readSupplement(path, expected);
+        const auto supplement = readSupplement(path, expected, kind);
         const auto shards = openShards(data, step);
+        for (const auto& entry : supplement.entries)
+            for (const auto& m : entry.matrices)
+                require(m.tiles() * m.tileBytes() <= shards[size_t(m.shard)]->size - m.offset, "damaged supplement: matrix offset");
         report.supplementBytes = int64_t(supplement.content.size());
         report.files = int(supplement.entries.size());
         report.matrices = supplement.matrices;
@@ -286,36 +352,43 @@ RestoreReport restorePackages(const std::string& data, const std::string& path, 
 
         StagedFolder folder(output);
         const uint8_t* rest = supplement.content.data() + supplement.payload;
-        Bytes content, tile;
+        const auto order = queryOrder();
+        Bytes tile, stored, ordered;
         int64_t total = 0;
         for (const auto& entry : supplement.entries) total += entry.bytes;
         for (const auto& entry : supplement.entries) {
-            if (step) step("restore", double(report.restoredBytes) / double(total));
-            start = Clock::now();
-            content.resize(size_t(entry.bytes));
-            int64_t done = 0;
-            const auto copyRest = [&](int64_t until) {
-                std::copy(rest, rest + (until - done), content.data() + done);
-                rest += until - done;
-            };
-            for (const auto& m : entry.matrices) {
-                copyRest(m.at);
-                copyMatrix(m, *shards[size_t(m.shard)], tile, content.data() + m.at);
-                done = m.at + m.denseBytes();
-                report.reusedBytes += m.denseBytes();
-            }
-            copyRest(entry.bytes);
-            require(digest(content) == entry.sha256, "a restored file is different: " + entry.path);
-            report.assembleMs += since(start);
-
             start = Clock::now();
             const std::string target = folder.path() + "/" + entry.path;
             NSString* parent = @(target.c_str()).stringByDeletingLastPathComponent;
             require([NSFileManager.defaultManager createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:nil error:nil],
                     "cannot create a package folder");
-            writeNew(target, content);
+            NewFile file(target);
+            int64_t done = 0;
+            const auto copyRest = [&](int64_t until) {
+                if (step) step("restore", double(report.restoredBytes + done) / double(total));
+                file.add(rest, size_t(until - done));
+                rest += until - done;
+            };
+            for (const auto& m : entry.matrices) {
+                copyRest(m.at);
+                readMatrix(m, *shards[size_t(m.shard)], tile, stored);
+                const Bytes* dense = &stored;
+                if (m.query) {
+                    const auto stride = size_t(m.inputs / 2);
+                    ordered.resize(order.size() * stride);
+                    for (size_t row = 0; row < order.size(); ++row)
+                        std::copy_n(stored.data() + size_t(order[row]) * stride, stride, ordered.data() + row * stride);
+                    dense = &ordered;
+                }
+                file.add(dense->data(), dense->size());
+                done = m.at + m.denseBytes();
+                report.reusedBytes += m.denseBytes();
+            }
+            copyRest(entry.bytes);
+            require(file.finish() == entry.sha256, "a restored file is different: " + entry.path);
             report.restoredBytes += entry.bytes;
-            report.writeMs += since(start);
+            report.writeMs += file.ms;
+            report.assembleMs += since(start) - file.ms;
         }
         folder.commit();
         return report;

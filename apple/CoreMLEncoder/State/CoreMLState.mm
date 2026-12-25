@@ -64,8 +64,7 @@ struct CoreMLState::Impl {
         const auto start = Clock::now();
         model = loadModel(folder, "encoder", units);
         loadMs.push_back(since(start));
-        if (model.modelDescription.stateDescriptionsByName.count != size_t(2 * blocks))
-            throw std::runtime_error("the model does not have the expected states");
+        checkShapes(model.modelDescription);
         NSMutableDictionary* values = [@{
             @"x" : value(input), @"cosines" : value(cosines), @"sines" : value(sines), @"mask" : value(mask)
         } mutableCopy];
@@ -77,6 +76,20 @@ struct CoreMLState::Impl {
         features = [[MLDictionaryFeatureProvider alloc] initWithDictionary:values error:&failure];
         if (!features) throw std::runtime_error("cannot bind the inputs: " + text(failure));
         options.outputBackings = @{@"x_out" : output.array};
+    }
+
+    // The model must be what its manifest says.
+    void checkShapes(MLModelDescription* description) const {
+        bool ok = [description.inputDescriptionsByName[@"mask"].multiArrayConstraint.shape isEqual:@[ @1, @1, @1, @(rows) ]] &&
+                  description.stateDescriptionsByName.count == size_t(2 * blocks);
+        for (int i = 0; i < blocks; ++i) {
+            const auto matches = [&](NSString* name, int width) {
+                MLFeatureDescription* state = description.stateDescriptionsByName[[NSString stringWithFormat:@"%@_%02d", name, i]];
+                return bool([state.stateConstraint.bufferShape isEqual:@[ @1, @8, @(width), @(rows) ]]);
+            };
+            ok = ok && matches(@"keys", 2 * kPairs) && matches(@"values", 128);
+        }
+        if (!ok) throw std::runtime_error("the model does not have the shapes in its manifest");
     }
 
     void startUtterance() {
@@ -174,6 +187,7 @@ void CoreMLState::run(asr::Matrix& x, int previous) {
 }
 
 int CoreMLState::blocks() const { return impl->blocks; }
+int CoreMLState::rows() const { return impl->rows; }
 std::string CoreMLState::allowedUnits() const {
     switch (impl->model.configuration.computeUnits) {
     case MLComputeUnitsCPUOnly: return "cpu";
@@ -188,10 +202,10 @@ const std::string& CoreMLState::settings() const { return impl->settings; }
 const std::string& CoreMLState::lastError() const { return impl->error; }
 CoreMLEngine::Stats CoreMLState::takeStats() { return std::exchange(impl->stats, {}); }
 
-double compileState(const std::string& packages, const std::string& output) {
+double compileState(const std::string& packages, const std::string& output, const Step& step) {
     @autoreleasepool {
         stateManifest(packages);
-        return compileModels(packages, output, {"encoder"}, {}).front();
+        return compileModels(packages, output, {"encoder"}, step).front();
     }
 }
 

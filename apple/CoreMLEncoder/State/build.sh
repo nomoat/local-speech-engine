@@ -17,8 +17,10 @@ flags=(-std=c++20 -O3 -fobjc-arc -Wall -Wextra -mcpu=apple-a12 -ffp-contract=fas
     -I"$root/solution/src" -I"$root/apple/LocalSpeechTrial" -I"$here/.." -I"$here")
 "$here/../compile.sh" macosx "$tmp/macosx" -DASR_STATE_EXPERIMENT
 "$here/../compile.sh" iphoneos "$tmp/iphoneos" -DASR_STATE_EXPERIMENT
-xcrun --sdk iphoneos clang++ -target arm64-apple-ios18.0 "${flags[@]}" -c "$here/CoreMLState.mm" -o "$tmp/iphoneos/CoreMLState.o"
-xcrun --sdk macosx clang++ -target arm64-apple-macosx15.0 "${flags[@]}" "$here/CoreMLState.mm" "$here/main.mm" "$tmp"/macosx/*.o \
+for name in CoreMLState StateEngine; do
+    xcrun --sdk iphoneos clang++ -target arm64-apple-ios18.0 "${flags[@]}" -c "$here/$name.mm" -o "$tmp/iphoneos/$name.o"
+done
+xcrun --sdk macosx clang++ -target arm64-apple-macosx15.0 "${flags[@]}" "$here"/{CoreMLState,StateEngine,main}.mm "$tmp"/macosx/*.o \
     -framework Accelerate -framework CoreML -framework CoreVideo -framework Foundation -o "$tmp/coreml-state"
 xcrun libtool -static -o "$tmp/libCoreMLStateExperiment.a" "$tmp"/iphoneos/*.o
 mv "$tmp/coreml-state" "$tmp/libCoreMLStateExperiment.a" "$out/"
