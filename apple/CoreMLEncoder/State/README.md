@@ -79,6 +79,14 @@ diff -r "$OUT/shift-800" "$OUT/restored"
 
 It accepts only 24 blocks with `--cache shift` and 800 or 1280 rows. The format, `ASRSTAT1`, is separate from that of the segments, and neither tool accepts the other one. Every export has new identifiers, so pack the export that you will ship and use that digest. The [lab app](../Lab/README.md#single-prediction-build) needs 800 rows.
 
+## Check
+
+```sh
+python check.py "$OUT/bin/coreml-state" "$DATA" "$OUT/shift-800" "$PCM" ane
+```
+
+`check.py` runs one step at a time. It compares every restored byte, and expects damaged supplements to fail without leaving files. It then checks an exact reset, one prediction for each group, the use of the whole recording, and the same utterances as the CPU engine without a lost sentence. It does not measure speed. It removes its temporary folder and prints no transcript.
+
 ## Reading the output
 
 - `compare` gives Core ML and the CPU engine the same input to the first block. Each keeps its own history. It reports the error by position in the utterance, so an error that grows with history is visible. It then repeats the first utterance after a longer one. A different result means that old rows leaked, and gives exit code 3. `groupPredictMs` compares one block with 24, but the CPU engine runs between the predictions. Use `run` for performance.
