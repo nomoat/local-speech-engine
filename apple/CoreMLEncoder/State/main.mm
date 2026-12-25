@@ -19,6 +19,7 @@
 #include <limits>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 
@@ -174,24 +175,50 @@ asr::Matrix groupInput(int group) {
     return x;
 }
 
-// Utterances of several lengths in one process, with failures between them,
-// and no audio. Every output must be equal, bit for bit, to that of the same
-// groups in a first utterance. A row that stays visible, is lost, or is not
-// finite changes it.
+// Utterances of several lengths in one process, with refused groups between
+// them, and no audio. Three kinds of checks, named in "about":
+//   input     a bad value is refused before any prediction,
+//   position  a group at a wrong place is refused before any prediction, also
+//             the right place after a failure,
+//   history   every output equals, bit for bit, that of the same groups in a
+//             first utterance. A row that stays visible, is lost, or is not
+//             finite changes it. Only this kind is about the stored history.
 int probe(const std::vector<std::string>& args) {
     auto model = openModel(args[1]);
     const auto reset = parseReset(args[4]);
     CoreMLState state(args[2], parseUnits(args[3]), dataSources(), segmentModel(model.get()), reset);
     requireUnits(state, args[3]);
-    const int full = state.rows() / 4, brief = std::min(6, full), middle = std::max(brief, full / 2);
+    const bool append = state.layout().cache == "append";
+    const int rows = state.rows(), full = rows / 4, brief = std::min(6, full), middle = std::max(brief, full / 2);
 
-    // Groups 0 to count - 1. The group `bad` gets a value that is not a number.
-    const auto utter = [&](int count, int bad = -1) {
+    uint64_t predictions = 0, resets = 0, missed = 0;
+    // Adds the counters of the encoder. Returns the predictions since the last call.
+    const auto count = [&] {
+        const auto stats = state.takeStats();
+        predictions += stats.predictions;
+        resets += append ? stats.clears : stats.states;
+        missed += stats.missedBackings;
+        return stats.predictions;
+    };
+    // What the encoder must do, counted here: an utterance starts at position
+    // zero, and it needs an empty history if the last group failed.
+    uint64_t starts = 0, startsWithoutHistory = 0;
+    bool usable = false;
+    const auto run = [&](asr::Matrix& x, int previous) {
+        const bool before = std::exchange(usable, false);
+        if (previous == 0) {
+            ++starts;
+            startsWithoutHistory += !before;
+        }
+        state.run(x, previous);
+        usable = true;
+    };
+    // Groups 0 to count - 1 of a new utterance.
+    const auto utter = [&](int groups) {
         std::vector<float> outputs;
-        for (int group = 0; group < count; ++group) {
+        for (int group = 0; group < groups; ++group) {
             auto x = groupInput(group);
-            if (group == bad) x.data[0] = std::numeric_limits<float>::quiet_NaN();
-            state.run(x, 4 * group);
+            run(x, 4 * group);
             outputs.insert(outputs.end(), x.data.begin(), x.data.end());
         }
         return outputs;
@@ -199,48 +226,82 @@ int probe(const std::vector<std::string>& args) {
     const auto startsWith = [](const std::vector<float>& all, const std::vector<float>& part) {
         return !part.empty() && all.size() >= part.size() && std::memcmp(all.data(), part.data(), part.size() * sizeof(float)) == 0;
     };
-    const auto refused = [](auto body) {
+    // True if the group was refused and Core ML made no prediction for it.
+    const auto refused = [&](const asr::Matrix& input, int previous) {
+        count();
+        bool threw = false;
         try {
-            body();
+            auto x = input;
+            run(x, previous);
         } catch (const std::exception&) {
-            return true;
+            threw = true;
         }
-        return false;
+        return threw && count() == 0;
     };
     NSMutableArray* checks = [NSMutableArray new];
-    bool passed = true;
-    const auto check = [&](NSString* name, bool ok) {
-        [checks addObject:@{@"check" : name, @"passed" : @(ok)}];
-        passed = passed && ok;
+    NSMutableDictionary* failed = [@{@"input" : @0, @"position" : @0, @"history" : @0} mutableCopy];
+    const auto check = [&](NSString* about, NSString* name, bool ok) {
+        [checks addObject:@{@"about" : about, @"check" : name, @"passed" : @(ok)}];
+        if (!ok) failed[about] = @([failed[about] intValue] + 1);
     };
 
     // A failure here is not a check: without these two there is nothing to compare.
     const auto first = utter(brief);
     const auto longest = utter(full); // Uses the first and the last row of the history.
-    check(@"a full utterance after a short one starts with the same outputs", startsWith(longest, first));
-    check(@"a group after the last row is refused", refused([&] {
-              auto x = groupInput(full);
-              state.run(x, 4 * full);
-          }));
-    check(@"a short utterance after a full one and a refused group is the same", utter(brief) == first);
-    check(@"a group with a value that is not a number is refused", refused([&] { utter(middle, std::min(2, middle - 1)); }));
-    check(@"a short utterance after that failure is the same", utter(brief) == first);
-    check(@"a group that does not continue the history is refused", refused([&] {
-              auto x = groupInput(0);
-              state.run(x, 0);
-              x = groupInput(2);
-              state.run(x, 8);
-          }));
-    check(@"a short utterance after that refusal is the same", utter(brief) == first);
-    check(@"a half utterance is the start of the full one", startsWith(longest, utter(middle)));
-    check(@"a second full utterance is the same", utter(full) == longest);
+    check(@"history", @"a full utterance after a short one starts with the same outputs", startsWith(longest, first));
+    check(@"position", @"a group after the last row is refused", refused(groupInput(full), 4 * full));
+    check(@"history", @"a short utterance after a full one and a refused group is the same", utter(brief) == first);
 
-    const auto stats = state.takeStats();
+    // No history is usable after the first of these, so the others also show
+    // that a wrong position is found before the history is looked at.
+    check(@"position", @"a negative position is refused", refused(groupInput(0), -4) && refused(groupInput(0), -1));
+    check(@"position", @"a position inside a group is refused", refused(groupInput(0), 2) && refused(groupInput(1), 5));
+    check(@"position", @"the last group without the rows before it is refused", refused(groupInput(full - 1), rows - 4));
+    check(@"position", @"a position far outside is refused", refused(groupInput(0), rows) && refused(groupInput(0), std::numeric_limits<int>::max() - 3));
+    check(@"history", @"a short utterance after wrong positions is the same", utter(brief) == first);
+
+    auto x = groupInput(0);
+    run(x, 0);
+    check(@"position", @"a group that skips rows is refused", refused(groupInput(2), 8));
+    check(@"position", @"the skipped group is refused after that failure", refused(groupInput(1), 4));
+    check(@"history", @"a short utterance after a skipped group is the same", utter(brief) == first);
+
+    // Injected faults of the input. The encoder must refuse them itself, on
+    // every backend, and must not go on with that utterance.
+    const float infinity = std::numeric_limits<float>::infinity();
+    const std::pair<NSString*, float> faults[] = {{@"a value that is not a number", std::numeric_limits<float>::quiet_NaN()},
+                                                  {@"plus infinity", infinity},
+                                                  {@"minus infinity", -infinity},
+                                                  {@"a finite value above the Float16 range", 1e30f},
+                                                  {@"a finite value below the Float16 range", -1e30f}};
+    int place = 0;
+    for (const auto& [name, value] : faults) {
+        for (int group = 0; group < 2; ++group) {
+            x = groupInput(group);
+            run(x, 4 * group);
+        }
+        auto bad = groupInput(2);
+        // The first, the last and a middle value in turn.
+        bad.data[size_t(place++ % 3) * (bad.data.size() - 1) / 2] = value;
+        check(@"input", [NSString stringWithFormat:@"a group with %@ is refused before a prediction", name], refused(bad, 8));
+        check(@"position", [NSString stringWithFormat:@"the utterance cannot go on after %@", name], refused(groupInput(2), 8));
+        check(@"history", [NSString stringWithFormat:@"a short utterance after %@ is the same", name], utter(brief) == first);
+    }
+
+    check(@"history", @"a half utterance is the start of the full one", startsWith(longest, utter(middle)));
+    check(@"history", @"a second full utterance is the same", utter(full) == longest);
+    count();
+    // masked keeps the history between utterances. fresh empties it for each one.
+    const uint64_t expected = reset == Reset::masked ? startsWithoutHistory : starts;
+    check(@"history", @"the history was emptied exactly when it had to be", resets == expected);
+
+    const bool passed = [failed[@"input"] intValue] + [failed[@"position"] intValue] + [failed[@"history"] intValue] == 0;
     print(@{@"kind" : @"history probe with made-up input, no audio and no transcript", @"settings" : @(state.settings().c_str()),
             @"cache" : @(state.layout().cache.c_str()), @"reset" : @(args[4].c_str()), @"allowedUnits" : @(state.allowedUnits().c_str()),
-            @"rows" : @(state.rows()), @"groupsOfAFullUtterance" : @(full), @"predictions" : @(stats.predictions),
-            @"states" : @(stats.states), @"historyClears" : @(stats.clears), @"missedOutputBackings" : @(stats.missedBackings),
-            @"checks" : checks, @"passed" : @(passed),
+            @"rows" : @(rows), @"groupsOfAFullUtterance" : @(full), @"predictions" : @(predictions),
+            // New Core ML states, or clearings of a history that the encoder owns.
+            @"resets" : @(resets), @"expectedResets" : @(expected), @"utterancesStarted" : @(starts),
+            @"missedOutputBackings" : @(missed), @"checks" : checks, @"failedChecks" : failed, @"passed" : @(passed),
             // Of the full utterance. fresh and masked must give the same value.
             @"outputsFNV1a" : hex(hashOf(longest))});
     return passed ? 0 : 3;

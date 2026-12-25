@@ -104,14 +104,20 @@ def check_restore(tool, data, export, work):
 def check_history(tool, data, compiled, route, append):
     """Made-up input, no audio: lengths, limits and failures in one process."""
     probes = {reset: command(tool, "probe", data, compiled, route, reset) for reset in ("fresh", "masked")}
+    # The probe starts 18 utterances. Nine of them follow a refused group: the
+    # first use, a group after the last row, wrong positions, a skipped group and
+    # five bad inputs. masked must empty the history for exactly these nine, and
+    # fresh for all 18. More means lost work, fewer means that old rows were used.
+    resets = {"fresh": 18, "masked": 9}
     for reset, probe in probes.items():
-        failed = [c["check"] for c in probe["checks"] if not c["passed"]]
+        # "input" and "position" are refusals. Only "history" is about stored rows.
+        failed = [f"{c['about']}: {c['check']}" for c in probe["checks"] if not c["passed"]]
         require(probe["passed"] and not failed, f"history probe, {reset}: {failed}")
+        require(len(probe["checks"]) == 29, f"history probe, {reset}: {len(probe['checks'])} checks, not 29")
         require(probe["cache"] == ("append" if append else "shift"), "the tool loaded another kind of history")
+        require(probe["utterancesStarted"] == 18 and probe["resets"] == probe["expectedResets"] == resets[reset],
+                f"history probe, {reset}: {probe['resets']} resets, not {resets[reset]}")
     require(probes["fresh"]["outputsFNV1a"] == probes["masked"]["outputsFNV1a"], "hidden rows change the result of the probe")
-    # Three failures in each. masked starts once more for each of them, fresh for every utterance.
-    counts = {reset: probe["historyClears" if append else "states"] for reset, probe in probes.items()}
-    require(counts["masked"] == 4 and counts["fresh"] > 4, f"unexpected resets in the probe: {counts}")
     # Not an error, but each one is a copy that the measurements must show.
     missed = sum(probe["missedOutputBackings"] for probe in probes.values())
     print(f"history: {len(probes['fresh']['checks'])} checks with fresh and with masked, {probes['fresh']['rows']} rows, equal outputs, "

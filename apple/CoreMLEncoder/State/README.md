@@ -112,7 +112,8 @@ Each block has two states: keys, 1 × 8 × 110 × rows, and values, 1 × 8 × 12
 - **Places.** Row i of an utterance is at place i, as with `slice`. The mask hides every place from the current group on. A place becomes visible after its rows were added.
 - **Hidden rows must be finite.** A hidden row still enters the products, and zero times a value that is not finite is not zero. So only rows that passed a check are added, and the memory is set to zero before the first use and after every failure.
 - **Reset.** `fresh` sets the used rows to zero for each utterance. `masked` leaves them and hides them. Both must give the same outputs.
-- **Failures.** A wrong position, a group after the last row, a group that does not continue the history, a failed prediction and an output that is not finite all end the utterance with an error. The next utterance starts from an empty history. This also holds for `shift` and `slice` now.
+- **Failures.** A wrong position, a group after the last row, a group that does not continue the history, a bad input, a failed prediction and an output that is not finite all end the utterance with an error. The same utterance cannot go on. The next one starts from an empty history. This also holds for `shift` and `slice` now.
+- **Bad input.** An input that is infinite, not a number or too large for Float16 is refused where it is converted, before the prediction. This check is in `CoreMLSupport.h` and so covers every encoder here and every backend. It does not depend on what the model does with such a value. At `edf45ab` there was no such check, and with the Neural Engine allowed the model gave finite outputs for an input that was not a number.
 - **Refused models.** The manifest names the cache. The loaded model must have exactly the inputs, states and outputs of that cache, with their shapes and types. A returned output with another shape or type is an error.
 
 **What is not known.** If Core ML gives the history to the Neural Engine where it is, or copies it for every prediction. If the model runs on the Neural Engine at all. If a group, a load or the memory is smaller than with `shift`. The buffers for the history are 70 MiB of values for 800 rows, in this process, and their rows can have padding.
@@ -131,9 +132,19 @@ Each block has two states: keys, 1 × 8 × 110 × rows, and values, 1 × 8 × 12
 "$OUT/bin/coreml-state" run "$DATA" ane "$OUT/append-800-compiled" "$PCM" realtime 1 masked > "$OUT/append.json"
 ```
 
-`probe` needs no audio. It runs short, half and full utterances with made-up input in one process, with a group after the last row, a value that is not a number and a skipped group between them. Each output must equal that of the same groups in the first utterance, bit for bit. Exit code 3 means that a check failed, and `checks` names it. `check.py` runs it with `fresh` and `masked`, and also `compare` with both, and wants equal `outputsFNV1a`. For `append` it skips the supplement.
+`probe` needs no audio. It runs 18 utterances with made-up input in one process: short, half and full ones, with refused groups between them. It has 29 checks of three kinds, named in `about`.
 
-The made-up input is not speech. If the model does not refuse the value that is not a number, that check fails. This then says how the hardware treats such a value, and the other checks still count.
+| `about` | What must hold |
+|---|---|
+| `input` | A group with a value that is not a number, plus or minus infinity, or a finite value outside the Float16 range is refused, and Core ML makes no prediction for it |
+| `position` | A negative position, one inside a group, one after the last row, one far outside, a skipped group and the last group without its history are refused without a prediction. So is the right next group after any failure. |
+| `history` | Each output equals that of the same groups in the first utterance, bit for bit, also after every refusal. The history is emptied exactly when it must be. |
+
+Only `history` is about the stored rows. A failed `input` or `position` check means that a fault was not refused, which says nothing about the history. Exit code 3 means that a check failed. `checks` and `failedChecks` say which.
+
+`resets` counts new Core ML states, or clearings with `append`. Nine of the 18 utterances follow a refused group. `masked` must reset for exactly these 9, and `fresh` for all 18. `check.py` wants these numbers, runs the probe and `compare` with `fresh` and `masked`, and wants equal `outputsFNV1a`. For `append` it skips the supplement.
+
+The made-up input is not speech, so the probe says nothing about text.
 
 ### Measure it
 
