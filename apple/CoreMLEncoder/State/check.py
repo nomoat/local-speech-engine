@@ -112,7 +112,8 @@ def check_history(tool, data, compiled, route, append):
     for reset, probe in probes.items():
         # "input" and "position" are refusals. Only "history" is about stored rows.
         failed = [f"{c['about']}: {c['check']}" for c in probe["checks"] if not c["passed"]]
-        require(probe["passed"] and not failed, f"history probe, {reset}: {failed}")
+        require(probe["passed"] and not failed, f"history probe, {reset}: {failed}, other failures: {probe['otherFailures']}")
+        require(not probe["otherFailures"], f"history probe, {reset}: unexpected failures: {probe['otherFailures']}")
         require(len(probe["checks"]) == 29, f"history probe, {reset}: {len(probe['checks'])} checks, not 29")
         require(probe["cache"] == ("append" if append else "shift"), "the tool loaded another kind of history")
         require(probe["utterancesStarted"] == 18 and probe["resets"] == probe["expectedResets"] == resets[reset],

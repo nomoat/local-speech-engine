@@ -140,6 +140,8 @@ Each block has two states: keys, 1 × 8 × 110 × rows, and values, 1 × 8 × 12
 | `position` | A negative position, one inside a group, one after the last row, one far outside, a skipped group and the last group without its history are refused without a prediction. So is the right next group after any failure. |
 | `history` | Each output equals that of the same groups in the first utterance, bit for bit, also after every refusal. The history is emptied exactly when it must be. |
 
+A refusal counts only if the encoder itself threw the error of that reason, `BadEncoderInput` or `BadEncoderPosition`, and asked Core ML for no prediction. An error from the model, or any other failure, does not count and is listed in `otherFailures`.
+
 Only `history` is about the stored rows. A failed `input` or `position` check means that a fault was not refused, which says nothing about the history. Exit code 3 means that a check failed. `checks` and `failedChecks` say which.
 
 `resets` counts new Core ML states, or clearings with `append`. Nine of the 18 utterances follow a refused group. `masked` must reset for exactly these 9, and `fresh` for all 18. `check.py` wants these numbers, runs the probe and `compare` with `fresh` and `masked`, and wants equal `outputsFNV1a`. For `append` it skips the supplement.

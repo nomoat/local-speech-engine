@@ -179,7 +179,9 @@ asr::Matrix groupInput(int group) {
 // them, and no audio. Three kinds of checks, named in "about":
 //   input     a bad value is refused before any prediction,
 //   position  a group at a wrong place is refused before any prediction, also
-//             the right place after a failure,
+//             the right place after a failure. Both count only if the encoder
+//             itself refused, with the exception type of that reason, and
+//             asked Core ML for nothing,
 //   history   every output equals, bit for bit, that of the same groups in a
 //             first utterance. A row that stays visible, is lost, or is not
 //             finite changes it. Only this kind is about the stored history.
@@ -192,13 +194,14 @@ int probe(const std::vector<std::string>& args) {
     const int rows = state.rows(), full = rows / 4, brief = std::min(6, full), middle = std::max(brief, full / 2);
 
     uint64_t predictions = 0, resets = 0, missed = 0;
-    // Adds the counters of the encoder. Returns the predictions since the last call.
+    // Adds the counters of the encoder. Returns the predictions that were asked
+    // of Core ML since the last call, also those that failed.
     const auto count = [&] {
         const auto stats = state.takeStats();
         predictions += stats.predictions;
         resets += append ? stats.clears : stats.states;
         missed += stats.missedBackings;
-        return stats.predictions;
+        return stats.attempts;
     };
     // What the encoder must do, counted here: an utterance starts at position
     // zero, and it needs an empty history if the last group failed.
@@ -226,18 +229,31 @@ int probe(const std::vector<std::string>& args) {
     const auto startsWith = [](const std::vector<float>& all, const std::vector<float>& part) {
         return !part.empty() && all.size() >= part.size() && std::memcmp(all.data(), part.data(), part.size() * sizeof(float)) == 0;
     };
-    // True if the group was refused and Core ML made no prediction for it.
-    const auto refused = [&](const asr::Matrix& input, int previous) {
+    // True if the encoder itself refused the group, for the expected reason, and
+    // asked Core ML for nothing. Any other failure, such as an error or an
+    // exception of the model, is not a refusal and is listed.
+    NSMutableArray* otherFailures = [NSMutableArray new];
+    const auto refusedAs = [&](const asr::Matrix& input, int previous, bool badInput) {
         count();
-        bool threw = false;
+        bool expected = false;
         try {
             auto x = input;
             run(x, previous);
-        } catch (const std::exception&) {
-            threw = true;
+            [otherFailures addObject:@"a group that had to be refused was accepted"];
+        } catch (const BadEncoderInput& failure) {
+            expected = badInput;
+            if (!expected) [otherFailures addObject:@(failure.what())];
+        } catch (const BadEncoderPosition& failure) {
+            expected = !badInput;
+            if (!expected) [otherFailures addObject:@(failure.what())];
+        } catch (const std::exception& failure) {
+            [otherFailures addObject:@(failure.what())];
         }
-        return threw && count() == 0;
+        const auto asked = count();
+        if (expected && asked) [otherFailures addObject:@"a refused group still reached Core ML"];
+        return expected && asked == 0;
     };
+    const auto refused = [&](const asr::Matrix& input, int previous) { return refusedAs(input, previous, false); };
     NSMutableArray* checks = [NSMutableArray new];
     NSMutableDictionary* failed = [@{@"input" : @0, @"position" : @0, @"history" : @0} mutableCopy];
     const auto check = [&](NSString* about, NSString* name, bool ok) {
@@ -283,7 +299,7 @@ int probe(const std::vector<std::string>& args) {
         auto bad = groupInput(2);
         // The first, the last and a middle value in turn.
         bad.data[size_t(place++ % 3) * (bad.data.size() - 1) / 2] = value;
-        check(@"input", [NSString stringWithFormat:@"a group with %@ is refused before a prediction", name], refused(bad, 8));
+        check(@"input", [NSString stringWithFormat:@"a group with %@ is refused before a prediction", name], refusedAs(bad, 8, true));
         check(@"position", [NSString stringWithFormat:@"the utterance cannot go on after %@", name], refused(groupInput(2), 8));
         check(@"history", [NSString stringWithFormat:@"a short utterance after %@ is the same", name], utter(brief) == first);
     }
@@ -302,6 +318,8 @@ int probe(const std::vector<std::string>& args) {
             // New Core ML states, or clearings of a history that the encoder owns.
             @"resets" : @(resets), @"expectedResets" : @(expected), @"utterancesStarted" : @(starts),
             @"missedOutputBackings" : @(missed), @"checks" : checks, @"failedChecks" : failed, @"passed" : @(passed),
+            // Reasons of failures that were not the expected refusal. Empty in a pass.
+            @"otherFailures" : otherFailures,
             // Of the full utterance. fresh and masked must give the same value.
             @"outputsFNV1a" : hex(hashOf(longest))});
     return passed ? 0 : 3;

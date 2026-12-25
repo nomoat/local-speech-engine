@@ -279,6 +279,7 @@ struct CoreMLState::Impl {
         std::string reason;
         const auto start = Clock::now();
         const double cpu = threadCPUMs();
+        ++stats.attempts;
         @try {
             result = state ? [model predictionFromFeatures:features usingState:state options:options error:&failure]
                            : [model predictionFromFeatures:features options:options error:&failure];
@@ -313,9 +314,9 @@ struct CoreMLState::Impl {
         // usable history. The next utterance then starts from an empty one.
         const int expected = std::exchange(held, -1);
         // Before anything uses the position: the rotary table and the mask trust it.
-        if (previous < 0 || previous % kRows) throw std::runtime_error("the encoder got an invalid position: " + std::to_string(previous));
-        if (previous > rows - kRows) throw std::runtime_error("the utterance is longer than the Core ML state");
-        if (previous && previous != expected) throw std::runtime_error("the Core ML state does not have the complete history");
+        if (previous < 0 || previous % kRows) throw BadEncoderPosition("the encoder got an invalid position: " + std::to_string(previous));
+        if (previous > rows - kRows) throw BadEncoderPosition("the utterance is longer than the Core ML state");
+        if (previous && previous != expected) throw BadEncoderPosition("the Core ML state does not have the complete history");
         // Not in runMs: a new state, or clearing the history. See stateMs and clearMs.
         if (previous == 0) startUtterance(expected >= 0);
         const auto start = Clock::now();
