@@ -9,7 +9,7 @@ import LocalSpeechTrial
 /// started, unless the name says something else.
 struct Record: Codable, Sendable {
     enum Outcome: String, Codable { case completed, stopped, background, failed, ended }
-    enum Failure: String, Codable { case recording, data, engine, recognition }
+    enum Failure: String, Codable { case recording, data, engine, recognition, storage }
     /// Why the encoder is not wanted now.
     enum Off: String, Codable { case user, memory, busy, unavailable }
     struct Stage: Codable, Equatable { var name: String, ms: Double }
@@ -17,9 +17,10 @@ struct Record: Codable, Sendable {
         var startedAt: Double
         var state = "preparing" // As the library calls it.
         var stages: [Stage] = []
-        /// Seen by looking four times a second.
+        /// When a look saw it, four times a second. So the real moment is up to
+        /// about 0.25 s earlier, and the count can have text from after it.
         var readyAt: Double?
-        var textUpdatesWhenReady: Int?
+        var textUpdatesWhenSeen: Int?
     }
     struct Control: Codable {
         var action: String, at: Double
@@ -27,9 +28,12 @@ struct Record: Codable, Sendable {
     }
     /// One stretch of speech, as the voice detection cut it.
     struct Speech: Codable {
-        var id: Int, beginSample: Int, beganAt: Double
+        var id: Int, beginSample: Int, onsetSample: Int
+        var continues: Bool // Cut from a long stretch, so not a new start of speech.
+        var beganAt: Double
         var endSample: Int?, end: String?
         var firstTextAt: Double?, lastTextAt: Double?, settledAt: Double?
+        var firstTextRoute: String? // "cpu" or "coreML", asked right after the call that gave it.
         var textUpdates = 0, failed = false
     }
     /// One utterance, as the encoder saw it. A group is 160 ms.
@@ -38,9 +42,11 @@ struct Record: Codable, Sendable {
         var replayMs: Double, cause: String
     }
 
-    var schema = "early-voice-demo-1"
+    static let currentSchema = "early-voice-demo-1"
+    var schema = Record.currentSchema
     var run = UUID().uuidString
     var startedAt = Date()
+    var stamp = Record.stamp() // Sorts the files, also of two runs in one second.
     var identity: [String: String]
     var accelerated: Bool // Whether this run may use Core ML at all.
     var phase = "opening" // Then running and closing.
@@ -51,11 +57,20 @@ struct Record: Codable, Sendable {
     var overloaded = false, detectorFailed = false
     var firstTextAt: Double?
     var textUpdates = 0
+    var failedCheckpoints = 0 // Then the steps of a run that did not end can be old.
     var off: Off?
     var preparations: [Preparation] = []
     var controls: [Control] = []
     var speech: [Speech] = []
     var encoder: [Encoder] = []
+
+    private static func stamp() -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(identifier: "UTC")
+        format.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        return format.string(from: Date())
+    }
 }
 
 /// The active run in active.json, and one file for each run that ended. Nothing is
@@ -67,12 +82,14 @@ final class Store: @unchecked Sendable {
 
     init(folder: URL) { self.folder = folder }
 
-    /// What the last process left behind gets its own file. Then the newest record.
-    func recover() -> Record? {
+    /// What the last process left behind gets its own file. Then the newest record
+    /// that can be read, and whether the leftover could not be.
+    func recover() -> (record: Record?, unreadable: Bool) {
         queue.sync {
+            let unreadable = FileManager.default.fileExists(atPath: active.path) && load("active.json") == nil
             try? settleLeftover()
             let names = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasPrefix("run-") && $0.hasSuffix(".json") }
-            return names.sorted().last.flatMap { load($0) }
+            return (names.sorted().reversed().lazy.compactMap { self.load($0) }.first, unreadable)
         }
     }
 
@@ -86,7 +103,6 @@ final class Store: @unchecked Sendable {
     }
 
     /// Asks for the record in the queue, so that an older one never comes last.
-    @discardableResult
     func update(_ record: () -> Record) -> Bool {
         queue.sync {
             guard isOpen else { return true }
@@ -108,7 +124,9 @@ final class Store: @unchecked Sendable {
     private func load(_ name: String) -> Record? {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? Data(contentsOf: folder.appendingPathComponent(name))).flatMap { try? decoder.decode(Record.self, from: $0) }
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)), let record = try? decoder.decode(Record.self, from: data),
+              record.schema == Record.currentSchema else { return nil }
+        return record
     }
 
     private func settleLeftover() throws {
@@ -122,11 +140,7 @@ final class Store: @unchecked Sendable {
             record.outcome = .ended
             try write(record)
         }
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.timeZone = TimeZone(identifier: "UTC")
-        format.dateFormat = "yyyyMMdd-HHmmss"
-        let name = "run-\(format.string(from: record.startedAt))-\(record.run.prefix(8)).json"
+        let name = "run-\(record.stamp)-\(record.run.prefix(8)).json"
         try FileManager.default.moveItem(at: active, to: folder.appendingPathComponent(name)) // Fails if it exists.
     }
 
@@ -152,6 +166,9 @@ struct Input: Sendable {
     var supplement: URL { data.appendingPathComponent("encoder.supplement") }
     private var audio: URL { data.appendingPathComponent("input.pcm") }
 
+    /// Only for Core ML. The CPU engine works without it.
+    var hasSupplement: Bool { size(supplement) > 0 }
+
     /// Only names and sizes. The digests are checked before each file is used.
     var missing: [String] {
         var names: [String] = []
@@ -161,7 +178,6 @@ struct Input: Sendable {
         }
         let bytes = size(audio)
         if bytes == 0 || bytes % 2 != 0 || bytes > Self.maximumBytes { names.append(audio.lastPathComponent) }
-        if size(supplement) == 0 { names.append(supplement.lastPathComponent) }
         return names
     }
 
@@ -194,7 +210,7 @@ final class DemoRun: @unchecked Sendable {
 
     private let input: Input
     private let store: Store
-    private let show: @Sendable (Record) -> Void
+    private let changed: @Sendable () -> Void // Something is new in current.
     private let lock = NSLock()
     private var record: Record
     private var stopReason: Record.Outcome?
@@ -203,8 +219,8 @@ final class DemoRun: @unchecked Sendable {
     private var start = 0.0 // Zero until the audio starts.
     private var finishedBefore = 0 // Utterances of earlier runs.
 
-    init(input: Input, store: Store, voice: EarlyVoice?, record: Record, show: @escaping @Sendable (Record) -> Void) {
-        self.input = input; self.store = store; self.voice = voice; self.record = record; self.show = show
+    init(input: Input, store: Store, voice: EarlyVoice?, record: Record, changed: @escaping @Sendable () -> Void) {
+        self.input = input; self.store = store; self.voice = voice; self.record = record; self.changed = changed
     }
 
     private static var now: Double { ProcessInfo.processInfo.systemUptime }
@@ -213,10 +229,11 @@ final class DemoRun: @unchecked Sendable {
 
     // MARK: From the screen
 
-    /// Nothing starts after this. A call that the system already runs can still end later.
+    /// Nothing starts after this. A call that the system already runs can still end
+    /// later. A run that is already closing keeps its own outcome.
     func stop(_ reason: Record.Outcome) {
         lock.withLock {
-            guard stopReason == nil else { return }
+            guard record.phase != "closing" else { return }
             stopReason = reason
             record.phase = "closing"
             record.controls.append(.init(action: reason.rawValue, at: elapsed))
@@ -226,9 +243,10 @@ final class DemoRun: @unchecked Sendable {
         }
     }
 
+    /// Also while the files are opened. Then no preparation starts with the audio.
     func turnOff(_ reason: Record.Off) {
         lock.withLock {
-            guard stopReason == nil, start > 0, record.accelerated else { return }
+            guard record.phase != "closing", record.accelerated else { return }
             record.off = reason
             record.controls.append(.init(action: "off-\(reason.rawValue)", at: elapsed))
             voice?.allow(false)
@@ -238,9 +256,14 @@ final class DemoRun: @unchecked Sendable {
 
     func turnOn() {
         lock.withLock {
-            guard stopReason == nil, start > 0, record.accelerated, record.off != nil else { return }
+            guard record.phase == "running", record.accelerated, record.off != nil else { return }
             prepare()
         }
+    }
+
+    /// Writes the current state. A failure is counted, for the record and the screen.
+    func save() {
+        if !store.update({ current }) { lock.withLock { record.failedCheckpoints += 1 } }
     }
 
     /// Under the lock, so that it cannot come after a stop.
@@ -272,9 +295,10 @@ final class DemoRun: @unchecked Sendable {
 
     func perform() async -> Result {
         var failure: Record.Failure?
-        do { try store.begin(current) } catch { return Result(record: end(.engine), voice: voice, saved: false) }
+        do { try store.begin(current) } catch { return Result(record: end(.storage), voice: voice, saved: false) }
         do { try await play() } catch { failure = (error as? Failed)?.reason ?? .engine }
         let voice = lock.withLock { () -> EarlyVoice? in
+            record.phase = "closing" // From here on, nothing can prepare it again.
             self.voice?.allow(false)
             self.voice?.unload()
             return self.voice
@@ -289,7 +313,6 @@ final class DemoRun: @unchecked Sendable {
 
     private func end(_ failure: Record.Failure?) -> Record {
         lock.withLock {
-            record.phase = "closing"
             record.failure = stopReason == nil ? failure : nil
             record.outcome = stopReason ?? (failure == nil ? .completed : .failed)
             return record
@@ -313,7 +336,7 @@ final class DemoRun: @unchecked Sendable {
             record.audioSeconds = Double(samples.count) / LocalSpeechPipeline.sampleRate
             record.phase = "running"
             start = Self.now
-            if record.accelerated { prepare() }
+            if record.accelerated, record.off == nil { prepare() }
             return true
         }
         guard ready else { return }
@@ -334,6 +357,7 @@ final class DemoRun: @unchecked Sendable {
             lock.withLock { record.queuedSeconds = seconds }
         }
         await pipeline.finish() // After a stop, only for the call that already runs.
+        lock.withLock { record.phase = "closing" }
         watch.cancel()
         await watch.value
         look()
@@ -355,20 +379,19 @@ final class DemoRun: @unchecked Sendable {
     private var looks = 0, lastWrite = 0.0, lastState = "" // Only in look, which never runs twice at once.
 
     private func look() {
-        let (now, state) = lock.withLock { () -> (Record, String) in
+        let state = lock.withLock { () -> String in
             record.elapsed = elapsed
             if let status = voice?.status { read(status) }
             let last = record.preparations.last
-            let state = [last?.state ?? "", last?.stages.last?.name ?? "", String(record.preparations.count), record.off?.rawValue ?? "",
-                         String(record.encoder.count), String(record.encoder.last?.replayedGroups ?? 0), record.phase].joined(separator: "|")
-            return (record, state)
+            return [last?.state ?? "", last?.stages.last?.name ?? "", String(record.preparations.count), record.off?.rawValue ?? "",
+                    String(record.encoder.count), String(record.encoder.last?.replayedGroups ?? 0), record.phase].joined(separator: "|")
         }
-        let changed = state != lastState
+        let isNew = state != lastState
         lastState = state
-        if changed || looks % 2 == 0 { show(now) }
+        if isNew || looks % 2 == 0 { changed() }
         looks += 1
-        if changed || Self.now - lastWrite > 5 {
-            store.update { current }
+        if isNew || Self.now - lastWrite > 5 {
+            save()
             lastWrite = Self.now
         }
     }
@@ -380,7 +403,7 @@ final class DemoRun: @unchecked Sendable {
             preparation.stages = (status["stages"] as? [[String: Any]] ?? []).map { Record.Stage(name: $0["name"] as? String ?? "", ms: number($0["ms"])) }
             if preparation.state == "ready", preparation.readyAt == nil {
                 preparation.readyAt = elapsed
-                preparation.textUpdatesWhenReady = record.textUpdates
+                preparation.textUpdatesWhenSeen = record.textUpdates
             }
             record.preparations.append(preparation)
         }
@@ -395,6 +418,12 @@ final class DemoRun: @unchecked Sendable {
         }
     }
 
+    /// The recognizer calls this right after its push, so the newest utterance is its own.
+    private var routeNow: String? {
+        guard let last = (voice?.status["recentSegments"] as? [[String: Any]])?.last else { return nil }
+        return ((last["nativeGroups"] as? NSNumber)?.intValue ?? 0) > 0 ? "cpu" : "coreML"
+    }
+
     /// On the queues of the pipeline.
     private func receive(_ update: LocalSpeechPipeline.Update) {
         let sample = { (date: Date) in Int((date.timeIntervalSince(Self.clock) * LocalSpeechPipeline.sampleRate).rounded()) }
@@ -404,14 +433,17 @@ final class DemoRun: @unchecked Sendable {
                 if let index = record.speech.lastIndex(where: { $0.id == id }) { body(&record.speech[index]) }
             }
             switch update {
-            case .began(let id, let startedAt, _, _):
-                record.speech.append(.init(id: id, beginSample: sample(startedAt), beganAt: now))
+            case .began(let id, let startedAt, let onset, let continues):
+                record.speech.append(.init(id: id, beginSample: sample(startedAt), onsetSample: sample(onset), continues: continues, beganAt: now))
             case .words(let id, _):
                 record.textUpdates += 1
                 if record.firstTextAt == nil { record.firstTextAt = now }
                 change(id) {
                     $0.textUpdates += 1
-                    if $0.firstTextAt == nil { $0.firstTextAt = now }
+                    if $0.firstTextAt == nil {
+                        $0.firstTextAt = now
+                        $0.firstTextRoute = routeNow
+                    }
                     $0.lastTextAt = now
                 }
             case .ended(let id, let date, let reason):

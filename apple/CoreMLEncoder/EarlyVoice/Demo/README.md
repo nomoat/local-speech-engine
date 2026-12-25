@@ -21,7 +21,7 @@ Needs Xcode with the iOS 18 SDK or later. The output is unsigned. Sign and insta
 
 ## Input
 
-Copy the same files as for the lab app into `Library/Caches/BenchWeights` of this app's container: the eight data files, `input.pcm` (16 kHz mono PCM16, at most five minutes) and `encoder.supplement` (800 rows). Use real files, not links. The app lists files that are missing. It checks the digests before it uses a file. Never add them to the app or to Git.
+Copy the same files as for the lab app into `Library/Caches/BenchWeights` of this app's container: the eight data files, `input.pcm` (16 kHz mono PCM16, at most five minutes) and `encoder.supplement` (800 rows). Use real files, not links. The app lists files that are missing. Without a valid `encoder.supplement`, only Core ML is missing: the CPU engine still does the whole run. It checks the digests before it uses a file. Never add them to the app or to Git.
 
 ## Use
 
@@ -35,12 +35,14 @@ Copy the same files as for the lab app into `Library/Caches/BenchWeights` of thi
 
 ## Records
 
-`Library/Application Support/EarlyVoiceDemo` has `active.json` during a run, written at each change and about every five seconds, and one `run-<time>-<id>.json` for each run that ended. No record replaces another. If the process ends during a run, the next launch gives that record the outcome `ended` and shows the last known stage, without a guess about the reason.
+`Library/Application Support/EarlyVoiceDemo` has `active.json` during a run, written at each change and about every five seconds, and one `run-<time>-<id>.json` for each run that ended. No record replaces another. If the process ends during a run, or the final write fails, the next start gives the last checkpoint the outcome `ended`, without a guess about the reason. A checkpoint that cannot be read, such as one from another version, is kept as `unreadable-<id>.json`, and the app says so. The app marks results from an earlier launch with their date.
 
 A record has times, counts, positions of the speech in the recording, the stages, the version of the parts, the model of the phone and the system version. It has no text, audio, file names or messages of the system.
 
 - `outcome` is `completed`, `stopped`, `background`, `failed` or `ended`.
-- `readyAt` is seen by looking four times a second. `textUpdatesWhenReady` is the count at that moment.
+- `readyAt` is when the app saw it, four times a second. The real moment is up to about 0.25 s earlier. So `textUpdatesWhenSeen` can have updates from after it.
+- `firstTextRoute` is the engine of the utterance right after its first text. `continues` marks a cut in a long stretch of speech, which is not a new start. `onsetSample` is where the speech started.
+- `failedCheckpoints` counts the writes during the run that failed. The final record can still be complete.
 - `speech` has the cuts of the voice detection. `encoder` has the utterances as the encoder saw them. The app does not match the two lists.
 - `firstTextAt` counts from the start of the recording, with any silence at its start.
 
