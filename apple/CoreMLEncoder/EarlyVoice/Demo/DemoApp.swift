@@ -357,8 +357,10 @@ struct RecordView: View {
 
     /// What the run really did, from what the library answered. Not a guess.
     static func kind(_ record: Record) -> String {
+        // It ended before the first audio, so no engine transcribed anything.
+        if record.outcome != nil, record.audioSeconds == 0 { return "Transcription never started" }
         guard record.accelerated else { return "CPU only, acceleration off" }
-        if record.reuse?.result == "reused" { return "Reused previous model" }
+        if record.reuse?.result == "reused" { return record.preparations.isEmpty ? "Reused previous model" : "Reused, then reloaded" }
         if record.preparations.contains(where: { $0.readyAt != nil }) { return "New load" }
         if record.outcome == nil { return record.preparations.isEmpty ? "CPU first, waiting" : "Loading, CPU first" }
         return record.preparations.isEmpty ? "CPU only, no load" : "CPU only, load incomplete"
@@ -433,7 +435,9 @@ struct RecordView: View {
         switch record.outcome {
         case .completed:
             guard record.accelerated else { return "Finished on CPU only." }
-            if record.reuse?.result == "reused" { return "Finished. Reused the previous model without reloading it." }
+            if record.reuse?.result == "reused" {
+                return record.preparations.isEmpty ? "Finished. Reused the previous model without reloading it." : "Finished. Reused the previous model at first, then loaded a new one."
+            }
             guard let first = record.preparations.first(where: { $0.readyAt != nil }), let updates = first.textUpdatesWhenSeen else {
                 return "Finished. The CPU handled all audio. Core ML readiness was never observed."
             }
@@ -467,8 +471,10 @@ struct RecordView: View {
             return record.controls.contains { $0.result == "unverified" } ? "Discarded an unchecked model. The CPU is still transcribing." : "Setup could not start. Using CPU for now."
         case nil: break
         }
-        if record.reuse?.result == "reused" {
-            return record.modelState == "ready" || record.modelState == nil ? "Reused the previous model without setup." : "The previous model became unavailable. The CPU is still transcribing."
+        // A later preparation of this run is described below. A model that was released
+        // at a stop or in the background was usable until then. Only a failure is not.
+        if record.reuse?.result == "reused", record.preparations.isEmpty {
+            return record.modelState == "failed" ? "The previous model failed. The CPU is still transcribing." : "Reused the previous model without setup."
         }
         guard let last = record.preparations.last else { return "Waiting to start." }
         if let ready = last.readyAt {

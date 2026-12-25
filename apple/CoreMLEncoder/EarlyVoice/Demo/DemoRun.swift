@@ -625,9 +625,10 @@ final class DemoRun: @unchecked Sendable {
         if failure != nil { return "failed" }
         if let off = record.off { return "off-\(off.rawValue)" }
         if record.failedCheckpoints > 0 { return "warnings" }
-        if record.modelState != "ready" { return "notReady" }
-        // An utterance that had to return to the CPU engine for a fault.
+        // An utterance that had to return to the CPU engine for a fault. Before the
+        // state, because a failed prediction also leaves a model that is not ready.
         if record.encoder.contains(where: { ["prediction failed", "prediction timed out", "no memory"].contains($0.cause) }) { return "fallback" }
+        if record.modelState != "ready" { return "notReady" }
         if !options.isActive() { return "inactive" }
         return nil
     }
