@@ -12,6 +12,10 @@ typedef NS_ENUM(NSInteger, LabRoute) {
 NS_SWIFT_SENDABLE
 @interface LabRun : NSObject
 
+// The ANE candidate of this build: "segments-25" makes 25 predictions for each
+// 160 ms, "state-800-masked" makes one. A build has exactly one of them.
+@property(class, nonatomic, readonly) NSString *backend;
+
 // input holds the eight data files, input.pcm and encoder.supplement. It is only
 // read. cache belongs to this class alone, which deletes anything stale in it.
 // The digests must come from the signed app, not from the input folder.

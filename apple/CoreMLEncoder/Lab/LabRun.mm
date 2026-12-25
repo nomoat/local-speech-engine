@@ -2,6 +2,9 @@
 
 #include "Benchmark.h"
 #include "PackageRestore.h"
+#ifdef ASR_STATE_EXPERIMENT
+#include "StateEngine.h"
+#endif
 
 #include <CommonCrypto/CommonDigest.h>
 #include <sys/sysctl.h>
@@ -16,6 +19,22 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr size_t kTryOutSamples = 163840;
 constexpr unsigned long long kMaxAudioBytes = 10 * 60 * 32000;
+
+// Everything that depends on the ANE candidate of this build. The first part of
+// the cache key keeps the caches apart.
+#ifdef ASR_STATE_EXPERIMENT
+NSString* const kBackend = @"state-800-masked";
+NSString* const kCacheFormat = @"state-800-1";
+constexpr auto kSupplement = SupplementKind::state;
+// 32 s. The segmentation ends an utterance after 30 s, and six groups follow.
+constexpr int kHistoryRows = 800;
+void compileModels(const std::string& packages, const std::string& output, const Step& step) { compileState(packages, output, step); }
+#else
+NSString* const kBackend = @"segments-25";
+NSString* const kCacheFormat = @"1";
+constexpr auto kSupplement = SupplementKind::segments;
+void compileModels(const std::string& packages, const std::string& output, const Step& step) { compileSegments(packages, output, step); }
+#endif
 
 struct Cancelled : std::runtime_error {
     Cancelled() : std::runtime_error("cancelled") {}
@@ -94,6 +113,10 @@ NSDictionary* environment() {
     std::atomic<bool> _cancelled;
 }
 
++ (NSString*)backend {
+    return kBackend;
+}
+
 - (instancetype)initWithInput:(NSString*)input cache:(NSString*)cache audioSHA256:(NSString*)audio supplementSHA256:(NSString*)supplement {
     if ((self = [super init])) {
         _input = [input copy];
@@ -135,7 +158,7 @@ NSDictionary* environment() {
 - (NSString*)prepare:(NSMutableDictionary*)report step:(const Step&)step {
     NSFileManager* files = NSFileManager.defaultManager;
     NSString* system = NSProcessInfo.processInfo.operatingSystemVersionString;
-    NSString* key = [textDigest([NSString stringWithFormat:@"1|%@|%@", _supplementSHA256, system]) substringToIndex:16];
+    NSString* key = [textDigest([NSString stringWithFormat:@"%@|%@|%@", kCacheFormat, _supplementSHA256, system]) substringToIndex:16];
     NSString* folder = [_cache stringByAppendingPathComponent:key];
     NSString* compiled = [folder stringByAppendingPathComponent:@"compiled"];
     NSString* receipt = [folder stringByAppendingPathComponent:@"prepared.json"];
@@ -177,10 +200,10 @@ NSDictionary* environment() {
     const std::string packages = [folder stringByAppendingPathComponent:@"packages"].fileSystemRepresentation;
     auto start = Clock::now();
     const auto restored = restorePackages(_input.fileSystemRepresentation, [self inputFile:@"encoder.supplement"].fileSystemRepresentation,
-                                          _supplementSHA256.UTF8String, packages, step);
+                                          _supplementSHA256.UTF8String, packages, step, kSupplement);
     const double restoreMs = since(start);
     start = Clock::now();
-    compileSegments(packages, compiled.fileSystemRepresentation, step);
+    compileModels(packages, compiled.fileSystemRepresentation, step);
     const double compileMs = since(start);
     [files removeItemAtPath:@(packages.c_str()) error:nil];
     step("check", 0);
@@ -202,6 +225,7 @@ NSDictionary* environment() {
     @autoreleasepool {
         NSMutableDictionary* report = [@{
             @"schema" : @1,
+            @"backend" : kBackend,
             @"route" : route == LabRouteANE ? @"ane" : @"native",
             @"mode" : tryOut ? @"try-out" : @"full",
             @"valid" : @NO,
@@ -240,7 +264,17 @@ NSDictionary* environment() {
             options.route = route == LabRouteANE ? "ane" : "native";
             if (route == LabRouteANE) options.compiled = [self prepare:report step:step].fileSystemRepresentation;
             options.step = step;
+#ifdef ASR_STATE_EXPERIMENT
+            StateEngine state;
+            if (route == LabRouteANE) {
+                state = stateEngine(options.compiled, options.route, CoreMLState::Reset::masked, kHistoryRows);
+                options.custom = state.engine;
+            }
             NSDictionary* benchmark = runBenchmark(options, pcm);
+            if (state.info) report[@"state"] = describe(*state.info);
+#else
+            NSDictionary* benchmark = runBenchmark(options, pcm);
+#endif
             report[@"benchmark"] = benchmark;
             if (![benchmark[@"complete"] boolValue]) {
                 // The next start prepares the models again if they do not load.

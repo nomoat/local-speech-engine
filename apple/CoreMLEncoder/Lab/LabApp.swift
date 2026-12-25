@@ -17,6 +17,9 @@ let isSimulator = true
 let isSimulator = false
 #endif
 
+/// This build makes one prediction for each group, instead of 25.
+let isSinglePrediction = LabRun.backend.hasPrefix("state-")
+
 extension LabRoute {
     static let all: [LabRoute] = [.native, .ANE]
     var key: String { self == .native ? "native" : "ane" }
@@ -163,6 +166,7 @@ final class Lab: ObservableObject {
         store = ResultStore(
             root: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LabResults"),
             identity: ["audioSHA256": audioSHA256, "supplementSHA256": supplementSHA256, "commit": commit,
+                       "backend": LabRun.backend,
                        "system": ProcessInfo.processInfo.operatingSystemVersionString])
         refresh()
     }
@@ -255,7 +259,10 @@ final class Lab: ObservableObject {
             message = Message(text: (leftApp ? "The app went into the background. This run was discarded." : "Stopped. This run was discarded.") + " Completed results are still available.")
         } else if let failure {
             let phase = failure["failedPhase"] as? String ?? "", error = failure["error"] as? String ?? "unknown error"
-            message = Message(text: "Run discarded. " + Self.advice(phase: phase, error: error), detail: "\(phase): \(error)")
+            // Only a problem of the candidate, so the CPU result still counts.
+            let kept = isSinglePrediction && failure["route"] as? String == LabRoute.ANE.key
+                && store.sessions().first?.reports[LabRoute.native.key] != nil ? "The native CPU result is still available. " : ""
+            message = Message(text: "Run discarded. " + kept + Self.advice(phase: phase, error: error), detail: "\(phase): \(error)")
         } else if let saveError {
             message = Message(text: "Could not save this run. Check available storage and try again.", detail: saveError.localizedDescription)
         } else if tryOut {
@@ -274,6 +281,7 @@ final class Lab: ObservableObject {
         }
         if error.contains("supplement") { return "Invalid supplement. Copy encoder.supplement again." }
         if error.contains("data file") || phase == "open" { return "Missing or damaged speech data. Copy all eight data files again." }
+        if error.contains("longer than the Core ML state") { return "This model supports utterances of up to 32 seconds. Choose another recording." }
         switch phase {
         case "check", "restore", "compile": return "Model setup failed. Free about 400 MB and try again."
         case "load": return "The model failed to load. Try again to repeat setup."
@@ -314,7 +322,7 @@ struct LabView: View {
                 if let session = lab.session { ResultView(session: session) }
                 if !lab.earlier.isEmpty { EarlierView(sessions: lab.earlier) }
             }
-            .navigationTitle("ANE Transcription Comparison")
+            .navigationTitle(isSinglePrediction ? "Single-Prediction Comparison" : "ANE Transcription Comparison")
             .toolbar {
                 if !lab.running {
                     Menu("More", systemImage: "ellipsis.circle") {
@@ -337,6 +345,10 @@ struct LabView: View {
             Text("The same recording runs twice in real time, first on the CPU, then with the Apple Neural Engine (ANE) allowed. Allow about three minutes plus initial model setup.")
             Text("Keep the app in the foreground. Switching away discards the current run.")
                 .foregroundStyle(.secondary)
+            if isSinglePrediction {
+                Text("This build makes one prediction every 160 ms. The segmenter limits each utterance to 30 seconds.")
+                    .foregroundStyle(.secondary)
+            }
             if isSimulator {
                 Label("The simulator has no ANE. Use it to check the workflow only.", systemImage: "info.circle")
             }
