@@ -74,8 +74,13 @@ class StateGraph(Graph):
         query = mb.mul(x=self.turn(qa, qb, at), y=np.float16(1 / np.sqrt(2 * PAIRS)))
         keys = self.remember(keys, self.turn(ka, kb, at), at)
         values = self.remember(values, mb.reshape(x=v, shape=[1, HEADS, HEAD, ROWS]), at)
+        return self.attend(query, keys, values, at["mask"])
+
+    def attend(self, query, keys, values, mask):
+        """Softmax attention of [1, heads, width, 4] over [1, heads, width, rows]. Returns [1, 1024, 1, 4]."""
+        mb = self.mb
         # All four rows of a group see each other, so one mask row is enough.
-        scores = mb.add(x=mb.matmul(x=query, y=keys, transpose_x=True), y=at["mask"])
+        scores = mb.add(x=mb.matmul(x=query, y=keys, transpose_x=True), y=mask)
         joined = mb.matmul(x=values, y=mb.softmax(x=scores, axis=-1), transpose_y=True)
         return mb.reshape(x=joined, shape=[1, HIDDEN, 1, ROWS])
 
@@ -122,6 +127,39 @@ class StateGraph(Graph):
         return model
 
 
+def write(graph, layout, blocks, output, softmaxes=1, **labels):
+    """Converts, checks and saves one model. labels are extra manifest fields."""
+    model = graph.convert(layout, blocks)
+    counts = operations(model)
+    expected = {"conv": 9 * blocks, "write_state": 2 * blocks, "softmax": softmaxes * blocks,
+                "constexpr_blockwise_shift_scale": 8 * blocks}
+    found = {name: sum(count for kind, count in counts.items() if kind.split(".")[-1] == name) for name in expected}
+    if found != expected:
+        raise SystemExit(f"Unexpected operations: {counts}")
+    output.mkdir(parents=True, mode=0o700)
+    model.short_description = "Private experimental stateful encoder"
+    model.save(str(output / "encoder.mlpackage"))
+    manifest = {
+        "schema": 1,
+        "kind": "state",
+        "segments": 1,
+        "blocks": blocks,
+        "rows": graph.rows,
+        "settings": {"weights": "int4", "activations": "int8", "norm": "layer_norm", "deployment": "iOS18",
+                     "blocks": str(blocks), "rows": str(graph.rows), "cache": graph.cache},
+        "sources": layout.sources,
+        "coremltools": graph.ct.__version__,
+        "bytes": sum(f.stat().st_size for f in output.rglob("*") if f.is_file()),
+        "stateBytes": blocks * HEADS * (2 * PAIRS + HEAD) * graph.rows * 2,
+        "operations": counts,
+        **labels,
+    }
+    # Written last. The runner rejects a folder without it.
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    shown = ("settings", "bytes", "stateBytes", "operations", *labels)
+    print(json.dumps({key: manifest[key] for key in shown}, indent=2, sort_keys=True))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("data", type=Path)
@@ -139,34 +177,7 @@ def main():
         raise SystemExit(f"--rows must be a multiple of 32, from 64 to {MAX_ROWS}")
     output = new_output(options.output)
     layout = Layout(options.data)
-    graph = StateGraph(options.rows, options.cache)
-    model = graph.convert(layout, options.blocks)
-    counts = operations(model)
-    expected = {"conv": 9 * options.blocks, "write_state": 2 * options.blocks, "softmax": options.blocks,
-                "constexpr_blockwise_shift_scale": 8 * options.blocks}
-    found = {name: sum(count for kind, count in counts.items() if kind.split(".")[-1] == name) for name in expected}
-    if found != expected:
-        raise SystemExit(f"Unexpected operations: {counts}")
-    output.mkdir(parents=True, mode=0o700)
-    model.short_description = "Private experimental stateful encoder"
-    model.save(str(output / "encoder.mlpackage"))
-    manifest = {
-        "schema": 1,
-        "kind": "state",
-        "segments": 1,
-        "blocks": options.blocks,
-        "rows": options.rows,
-        "settings": {"weights": "int4", "activations": "int8", "norm": "layer_norm", "deployment": "iOS18",
-                     "blocks": str(options.blocks), "rows": str(options.rows), "cache": options.cache},
-        "sources": layout.sources,
-        "coremltools": graph.ct.__version__,
-        "bytes": sum(f.stat().st_size for f in output.rglob("*") if f.is_file()),
-        "stateBytes": options.blocks * HEADS * (2 * PAIRS + HEAD) * options.rows * 2,
-        "operations": counts,
-    }
-    # Written last. The runner rejects a folder without it.
-    (output / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
-    print(json.dumps({key: manifest[key] for key in ("settings", "bytes", "stateBytes", "operations")}, indent=2, sort_keys=True))
+    write(StateGraph(options.rows, options.cache), layout, options.blocks, output)
 
 
 if __name__ == "__main__":

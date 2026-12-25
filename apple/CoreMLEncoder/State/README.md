@@ -113,6 +113,10 @@ python check.py "$OUT/bin/coreml-state" "$DATA" "$OUT/shift-800" "$PCM" ane
 - `run` prints the report of the main experiment. `coreML.predictions` must equal `coreML.groups`. `state` describes the loaded model. Its `allowedUnits` is read back from Core ML, and the tool stops if it differs from the route. `coreMLStates` has the number of new states and the time to create them, which `groupPredictMs` does not include.
 - In `plan`, `operationsWithoutDevice` lists operations without a device. The names of routes and the meaning of the numbers are in [the main README](../README.md#what-the-numbers-mean).
 
+## Research: one head at a time
+
+`export_heads.py` exports the 800-row model with another layout of the attention products only, to find out if that lowers the Neural Engine time of a prediction. `split` keeps the products but computes each head alone. `channels` uses the channels-first layout and einsum of [Apple's transformer guide](https://machinelearning.apple.com/research/neural-engine-transformers). States, inputs and weights are the same, so `coreml-state` runs both without a change. **Neither was exported or measured yet.** They are not candidates for the lab app.
+
 ## Known risks
 
 - An iPhone can refuse the full model for the Neural Engine, or place state and attention elsewhere.
