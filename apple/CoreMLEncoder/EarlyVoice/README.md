@@ -2,7 +2,7 @@
 
 The first load of the [single-prediction encoder](../State/README.md) can take long on a new device. This experiment lets speech start on the CPU engine at once, while the encoder is prepared on another thread. A new utterance uses the Neural Engine route only if it is ready by then.
 
-**Status: an experiment.** The version before the faster rebuild was built and partly tested on a Mac. This version was not built or tested yet. Off by default, not in the SDK, the product or the [lab app](../Lab/README.md). There is no iPhone app and no iPhone result. It does not make the load faster.
+**Status: an experiment.** The version before the faster rebuild was built and partly tested on a Mac. This version was not built or tested yet. Off by default, not in the SDK, the product or the [lab app](../Lab/README.md). There is a [test app for the iPhone](Demo/README.md), but no iPhone result. It does not make the load faster.
 
 ## How it works
 
