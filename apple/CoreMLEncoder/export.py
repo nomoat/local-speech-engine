@@ -11,6 +11,7 @@ import argparse
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace as Record
@@ -23,6 +24,22 @@ SEGMENTS = 25
 WIDTH, HIDDEN, EXPANDED, ROWS = 880, 1024, 3072, 4
 SHARD = 64 << 20
 END = [67106944, 67106688, 67107712, 67106496, 66935744]
+
+
+def new_output(path):
+    """An absolute path that does not exist yet, outside any repository.
+
+    Only the parent is resolved. Resolving the last part would follow a link to
+    a file that does not exist, and create that file.
+    """
+    if path.name in ("", ".."):
+        raise SystemExit("Choose a named output")
+    output = path.parent.resolve() / path.name
+    if os.path.lexists(output):
+        raise SystemExit("The output already exists, or is a link")
+    if any((parent / ".git").exists() for parent in output.parents):
+        raise SystemExit("Choose an output outside any repository")
+    return output
 
 
 @dataclass(frozen=True)
@@ -285,9 +302,7 @@ def main():
     parser.add_argument("--norm", choices=["composed", "layer_norm"], default="composed")
     parser.add_argument("--check-only", action="store_true", help="verify the weights and stop")
     options = parser.parse_args()
-    output = options.output.resolve()
-    if any((parent / ".git").exists() for parent in [output, *output.parents]):
-        raise SystemExit("Choose an output folder outside any repository")
+    output = None if options.check_only else new_output(options.output)
     layout = Layout(options.data)
     print(f"Verified {len(layout.sources)} files and {layout.matrices} encoder matrices")
     if options.check_only:

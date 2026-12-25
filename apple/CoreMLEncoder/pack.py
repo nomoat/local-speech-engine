@@ -23,7 +23,7 @@ sys.dont_write_bytecode = True
 
 import numpy as np
 
-from export import Layout, SEGMENTS
+from export import Layout, SEGMENTS, new_output
 
 MAGIC = b"ASRSEGS1"
 LIMIT = 5 << 20  # PackageRestore.mm has the same limit.
@@ -104,11 +104,9 @@ def main():
     parser.add_argument("packages", type=Path)
     parser.add_argument("output", type=Path)
     options = parser.parse_args()
-    output = options.output.resolve()
-    if any((parent / ".git").exists() for parent in output.parents):
-        raise SystemExit("Choose an output file outside any repository")
-    if output.exists() or output.is_relative_to(options.packages.resolve()):
-        raise SystemExit("Choose a new output file outside the export")
+    output = new_output(options.output)
+    if output.is_relative_to(options.packages.resolve()):
+        raise SystemExit("Choose an output file outside the export")
     layout = Layout(options.data)
     files = expected_files()
     check_tree(options.packages, files)
