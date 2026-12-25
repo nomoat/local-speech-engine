@@ -8,6 +8,7 @@ every stored weight row sum before writing anything. The packages contain
 private weights: keep the output outside any repository.
 """
 import argparse
+from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
@@ -22,6 +23,20 @@ SEGMENTS = 25
 WIDTH, HIDDEN, EXPANDED, ROWS = 880, 1024, 3072, 4
 SHARD = 64 << 20
 END = [67106944, 67106688, 67107712, 67106496, 66935744]
+
+
+@dataclass(frozen=True)
+class Position:
+    """Bytes of one tensor in a shard. Not to be confused with a weight offset."""
+    shard: int
+    start: int
+    size: int
+
+    def __post_init__(self):
+        if any(type(value) is not int for value in (self.shard, self.start, self.size)):
+            raise TypeError("A position needs plain integers")
+        if not (0 <= self.shard < len(END) and self.size > 0 and 0 <= self.start <= SHARD - self.size):
+            raise ValueError("A position is outside its shard")
 
 
 class Layout:
@@ -45,13 +60,18 @@ class Layout:
         self.steps = parameters[80 + 80 + 48 + 2:].reshape(24, 8)
         self.read()
 
-    def take(self, size):
+    def reserve(self, size):
         for i, used in enumerate(self.cursor):
             if SHARD - used >= size:
                 self.cursor[i] += size
-                self.taken = i, used
-                return self.shards[i][used:used + size]
+                return Position(i, used, size)
         raise SystemExit("Invalid weight layout")
+
+    def bytes_at(self, position):
+        return self.shards[position.shard][position.start:position.start + position.size]
+
+    def take(self, size):
+        return self.bytes_at(self.reserve(size))
 
     def floats(self, count):
         return np.frombuffer(self.take(4 * count).tobytes(), "<f4")
@@ -67,21 +87,21 @@ class Layout:
     def linear(self, inputs, outputs, step):
         tiles = (outputs + 31) // 32
         bias, sums = self.floats(outputs), self.floats(tiles * 32)
-        raw = self.take(tiles * 32 * (inputs // 2 + 8)).reshape(tiles, -1)
-        shard, offset = self.taken
+        position = self.reserve(tiles * 32 * (inputs // 2 + 8))
+        raw = self.bytes_at(position).reshape(tiles, -1)
         packed = raw[:, :16 * inputs].reshape(tiles, inputs // 4, 32, 2)
         # Low nibble first. The stored code is the coefficient plus eight.
         codes = np.stack([packed & 15, packed >> 4], axis=-1).reshape(tiles, inputs // 4, 32, 4)
         codes = codes.transpose(0, 2, 1, 3).reshape(tiles * 32, inputs)[:outputs].astype(np.int8) - np.int8(8)
         trailer = np.frombuffer(raw[:, 16 * inputs:].tobytes(), "<f4").reshape(tiles, 2, 32)
-        scale, offset = trailer[:, 0].reshape(-1)[:outputs], trailer[:, 1].reshape(-1)[:outputs]
-        if not np.allclose(offset, -8 * scale, rtol=1e-6, atol=0):
+        scale, code_offset = trailer[:, 0].reshape(-1)[:outputs], trailer[:, 1].reshape(-1)[:outputs]
+        if not np.allclose(code_offset, -8 * scale, rtol=1e-6, atol=0):
             raise SystemExit("Unexpected weight offset")
         error = np.abs(codes.sum(axis=1, dtype=np.int64) * scale.astype(np.float64) - sums[:outputs])
         if not error.max() < 1e-3:
             raise SystemExit("Weight row sum mismatch")
         self.matrices += 1
-        return Record(codes=codes, scale=scale, bias=bias, step=float(step), shard=shard, offset=offset)
+        return Record(codes=codes, scale=scale, bias=bias, step=float(step), position=position)
 
     def read(self):
         self.take(2048 * HIDDEN), self.take(32), self.floats(2048), self.floats(2048), self.take(64)
@@ -120,6 +140,19 @@ class Layout:
         self.skip(4 * WIDTH, HIDDEN, 8), self.skip(HIDDEN, 64000, 4)
         if self.cursor != END or self.matrices != 24 * 8:
             raise SystemExit("Inconsistent weight layout")
+        self.check_positions()
+
+    def check_positions(self):
+        """pack.py sends these positions, so check them all here."""
+        matrices = [value for block in self.blocks for value in vars(block).values() if hasattr(value, "codes")]
+        for matrix in matrices:
+            outputs, inputs = matrix.codes.shape
+            if matrix.position.size != (outputs + 31) // 32 * (16 * inputs + 256):
+                raise SystemExit("A matrix position has the wrong size")
+        positions = sorted((m.position for m in matrices), key=lambda p: (p.shard, p.start))
+        if len(positions) != self.matrices or any(
+                a.shard == b.shard and a.start + a.size > b.start for a, b in zip(positions, positions[1:])):
+            raise SystemExit("Matrix positions are missing or overlap")
 
 
 class Graph:
