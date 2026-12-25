@@ -4,7 +4,7 @@
 
 Version 0.2 (2) adds one choice, **Keep Model for 20 Seconds**. With it, a run that went well leaves its model loaded for at most 20 s, and a run that a person starts in that time can use it without a new load. The app also measures the time from the tap to the first text, the memory and the CPU time of each run.
 
-**Status: version 0.2 (2) is written, but not built and not tested.** Version 0.1 (1) passed in a simulator at `6864ec6`, with the library of `915b8cf`. Neither version has run on an iPhone. See [Checks](#checks).
+**Status: version 0.2 (2) passed on a Mac and in a simulator at `04fe802`, with the library of `e657973`.** Version 0.1 (1) passed in a simulator at `6864ec6`, with the library of `915b8cf`. Neither version has run on an iPhone, so no load time, memory limit or Neural Engine use is measured. See [Checks](#checks).
 
 This is not a product and not a comparison of CPU and Neural Engine. Use the [lab app](../../Lab/README.md) for that. It is a separate app, and changes neither the lab apps nor Impo. It has no microphone, sound, network or account.
 
@@ -136,7 +136,7 @@ Run the tool without arguments for all steps. Each line of the output is one ste
 - **`old.jsonl`:** both runs have `preparations`, and `retention.reason` is `notRequested`. The second run can say `busy` if the first model was still being released.
 - **`expired.jsonl` and `cpu.jsonl`:** the run after the release has `reuse.offered` false, with `expired` or `cpuOnly`.
 - **`late.jsonl`:** the record on disk says `kept`, but the model is released, and the next record has `reuse.result` `inactive`.
-- **`fault.jsonl`:** the first run has an utterance with `prediction failed` and does not keep its model. In the second, `on` at 25 s has the result `ready`, not `reused`.
+- **`fault.jsonl`:** the first run has an utterance with `prediction failed` and does not keep its model, with the `retention.reason` `fallback`. In the second, `on` at 25 s has the result `ready`, not `reused`.
 - **Text:** `--text` writes `run-<n>.jsonl` in the format of `early-voice --text`, so `diff` can compare a run with a [reference](../README.md#build-and-test) of the engine that its utterances used. A run that reused the model from its first utterance must equal the reference with `--ready`.
 - **Changed files:** change or replace a file in `$DATA` during a `wait` step, from another shell. Work on copies.
 
@@ -144,7 +144,38 @@ The tool cannot show what an iPhone does: its memory limits, the real warning, a
 
 ## Checks
 
-**Version 0.2 (2) has no test result yet.** Its author only checked the syntax and the types of the Swift files, without a build.
+### Version 0.2 (2)
+
+A tester who did not write the code built and ran it on one Mac, with one iPhone 17 Pro simulator. The author did not build or run it. These checks establish the behavior of the app only. Hardware use and timings on a physical phone remain unmeasured.
+
+**At `e84ec36`,** the full set was run. The first candidate, `7f24a53`, stopped at the end of each run that reached the audio, because one line read the record while it changed it. `e84ec36` corrected that line.
+
+| Check | Result |
+|---|---|
+| Library of `e657973`, device and simulator | No warnings. Its object files equal those of a build from an archive of that revision. The tests of this folder's parent passed, without the sanitizers. |
+| Mac tool, the six commands above | All ended normally, with the fields that this file gives. |
+| Mac tool, other cases | 117 runs in all ended normally. They are events at the open, at the end and during a run, a release while a model is kept, the limit of 20 s, quick runs one after another, 13 changes of files, 3 failures to save, a killed process, an unreadable record and a record of schema 1. |
+| Text | 259 utterances compared with references of the engine: 222 equal, 27 stopped ones equal as far as they went, 10 that used both engines have no single reference, none different. |
+| Device and simulator builds | No warnings. Version 0.2 (2), iOS 18.0, arm64, unsigned. No network, microphone, test function or private path. The device build was not run. |
+| App in the simulator | 44 runs, no crash. Off as the default, keep, reuse, expiry, release by the person, the choice turned off, CPU only, stop, background, interruption, memory warning, failed save, missing and damaged files, CPU and Core ML again in one run, quick taps, the list of earlier runs, schema 1, and a start after a kill. |
+| Dark appearance and the largest text size | Nothing cut or on top of other text. |
+
+**At `04fe802`,** which changed two texts and the order of two reasons, the tester repeated a part: the builds, the six commands, three more commands, and 14 runs in the simulator. A run that reused the model and then stopped now says that it used the kept model. A run that ended before the first audio says that no transcription started. The other results are those of `e84ec36`.
+
+Not covered:
+
+- **A physical phone.** No load time, memory limit, real memory warning or Neural Engine use.
+- **Replacements.** Control Center replaced a call, the memory warning was simulated, and a folder that cannot be written replaced a full disk.
+- **Two paths.** A loaded model that was not checked, and a preparation that cannot start, cannot be reached with the controls of the app or the tool.
+- **A failed kept model.** The text for a kept model that failed during the next run was not seen on the screen.
+
+Known behavior that can surprise:
+
+- After the app refused a kept model for a changed supplement or model cache, that run mostly uses only the CPU, because the old model is still being released. **Allow Core ML Again** starts a new preparation later.
+- A model that is refused after its record was written leaves `kept` in the record on disk. The screen and the next record give the real result.
+- In the simulator, the two neural memory values are always 0.
+
+### Version 0.1 (1)
 
 The checks below are for version 0.1 (1). They used one iPhone 17 Pro simulator. They establish app behavior only. Hardware use and timings on a physical phone remain unmeasured. First text and readiness count from the first audio that was sent, after the CPU engine was opened.
 
