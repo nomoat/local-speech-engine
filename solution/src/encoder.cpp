@@ -7,6 +7,12 @@
 #include <cmath>
 #include <stdexcept>
 #include <utility>
+#ifdef ASR_EARLY_VOICE_EXPERIMENT
+#include "worker_tuning.h"
+#include <atomic>
+#include <dispatch/dispatch.h>
+#include <exception>
+#endif
 
 namespace asr {
 namespace {
@@ -208,6 +214,37 @@ void transformSegments(const Model& m, Matrix& x, AcousticState& state) {
 }
 #endif
 
+#ifdef ASR_EARLY_VOICE_EXPERIMENT
+// Calls body once for each index below count, on at most workers threads that
+// take the next index when they are free. The projections inside do not split
+// their work again. Rethrows the first exception after all threads have ended.
+template <typename Body> void forEach(int count, int workers, const Body& body) {
+    struct Work {
+        const Body& body;
+        const int count;
+        std::atomic<int> next{0};
+        std::atomic<bool> failed{false};
+        std::exception_ptr error{};
+    } work{body, count};
+    const auto run = [](void* context, size_t) {
+        auto& w = *static_cast<Work*>(context);
+        const bool previous = std::exchange(catchingUp, false);
+        try {
+            for (int i; (i = w.next.fetch_add(1)) < w.count;) w.body(i);
+        } catch (...) {
+            // An exception must not leave a callback of the system.
+            if (!w.failed.exchange(true)) w.error = std::current_exception();
+            w.next = w.count;
+        }
+        catchingUp = previous;
+    };
+    workers = std::min(workers, count);
+    if (workers > 1) dispatch_apply_f(size_t(workers), DISPATCH_APPLY_AUTO, &work, run);
+    else run(&work, 0);
+    if (work.error) std::rethrow_exception(work.error);
+}
+#endif
+
 #ifdef ASR_STATE_EXPERIMENT
 class NativeBlocks final : public EncoderGroup {
     const Model& model;
@@ -229,6 +266,53 @@ public:
         if (last == int(history.size()))
             for (int i = 0; i < x.rows; ++i) model.encoderNorm.apply(x[i], x[i]);
     }
+#ifdef ASR_EARLY_VOICE_EXPERIMENT
+    // run takes one group through all blocks, and so reads all weights again for
+    // each group. This takes many groups through one block, which keeps its
+    // weights and its history in the cache. Every call still gets the same four
+    // rows, and attention runs in the same order, so all values are the same.
+    bool rebuild(float* inputs, int rows, int workers) override {
+        constexpr int kGroup = 4, kTile = 16;
+        if (rows < 0 || rows % kGroup || rows > AcousticState::kRows) throw std::runtime_error("invalid encoder history");
+        struct Group {
+            Matrix x{kGroup, kAcoustic}, qkv{0, 0}, attended{0, 0};
+        };
+        const int groups = rows / kGroup;
+        std::vector<Group> tile(size_t(std::min(groups, kTile)));
+        for (int layer = first; layer < last; ++layer) {
+            const auto& b = model.encoder[layer];
+            for (int start = 0; start < groups; start += kTile) {
+                const int count = std::min(kTile, groups - start);
+                const auto rowsOf = [&](int i) { return inputs + size_t(start + i) * kGroup * kAcoustic; };
+                forEach(count, workers, [&](int i) {
+#ifdef EARLY_VOICE_TEST
+                    if (rebuildFaultForTest > 0 && rebuildFaultForTest.fetch_sub(1) == 1) throw std::runtime_error("planned rebuild failure");
+#endif
+                    auto& g = tile[size_t(i)];
+                    std::copy_n(rowsOf(i), g.x.data.size(), g.x[0]);
+                    feedForward(g.x, b.beforeFF, b.up, b.down);
+                    g.qkv = b.qkv(b.beforeAttention(g.x));
+                });
+                // Each group needs the keys and values of all earlier ones.
+                for (int i = 0; i < count; ++i) {
+                    auto& g = tile[size_t(i)];
+                    g.attended = attention(g.qkv, model.rotary, history[layer].get(), (start + i) * kGroup);
+                }
+                if (layer + 1 == last) continue; // Nobody needs the output.
+                forEach(count, workers, [&](int i) {
+                    auto& g = tile[size_t(i)];
+                    b.attentionOut.add(std::move(g.attended), g.x);
+                    finishBlock(g.x, b);
+                    std::copy_n(g.x[0], g.x.data.size(), rowsOf(i));
+                });
+            }
+        }
+        return true;
+    }
+#ifdef EARLY_VOICE_TEST
+    const float* historyForTest(int block) const override { return history.at(size_t(block)).get(); }
+#endif
+#endif
 };
 #endif
 

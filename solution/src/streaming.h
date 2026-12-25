@@ -1,6 +1,9 @@
 #pragma once
 
 #include "engine.h"
+#if defined(ASR_EARLY_VOICE_EXPERIMENT) && defined(EARLY_VOICE_TEST)
+#include <atomic>
+#endif
 
 namespace asr {
 
@@ -33,7 +36,22 @@ std::unique_ptr<EncoderSegments> nativeSegments(const Model& model);
 struct EncoderGroup {
     virtual ~EncoderGroup() = default;
     virtual void run(Matrix& x, int previous) = 0;
+#ifdef ASR_EARLY_VOICE_EXPERIMENT
+    // Leaves exactly the history that run leaves for all these rows, from an empty
+    // start, but gives no output. inputs has rows x 880 values and is overwritten.
+    // Uses at most workers threads. Returns false, and changes nothing, if this
+    // group cannot do it. After an exception the history is not usable.
+    virtual bool rebuild([[maybe_unused]] float* inputs, [[maybe_unused]] int rows, [[maybe_unused]] int workers) { return false; }
+#ifdef EARLY_VOICE_TEST
+    // [head][key or value][row][128], with kRows rows for each part.
+    virtual const float* historyForTest([[maybe_unused]] int block) const { return nullptr; }
+#endif
+#endif
 };
+#if defined(ASR_EARLY_VOICE_EXPERIMENT) && defined(EARLY_VOICE_TEST)
+// Counts down with every group that rebuild starts in a layer, and throws at one.
+inline std::atomic<int> rebuildFaultForTest{0};
+#endif
 
 // Blocks first to last - 1 on the CPU engine, with their own history. The last
 // normalization belongs to block 23.

@@ -18,6 +18,9 @@
 // on. The decoder and the text do not notice. No Core ML here.
 namespace early {
 
+// Threads that rebuild the CPU history after a failure, with the caller.
+constexpr int kReplayWorkers = 4;
+
 // Runs all 24 blocks and the last normalization for groups of four rows. Used on
 // one thread only, the one that made it. run may throw at any point, and may
 // change x before it does.
@@ -40,8 +43,9 @@ const char* name(Cause cause);
 // the decoder used. Replayed groups are extra work for text that already exists.
 struct Segment {
     uint64_t id = 0;
-    int acceleratedGroups = 0, nativeGroups = 0, replayedGroups = 0;
-    double replayMs = 0; // The pause that the recovery added.
+    int acceleratedGroups = 0, nativeGroups = 0;
+    int replayedGroups = 0; // Set when all of them are done, because none is complete before.
+    double replayMs = 0;    // The pause that the recovery added.
     Cause cause = Cause::none;
     bool nativeFailed = false;
 };
@@ -58,7 +62,10 @@ struct Snapshot {
     std::string error;
     uint64_t predictions = 0;
     double predictMs = 0, longestPredictMs = 0;
-    uint64_t segments = 0; // Finished ones, also those no longer in recent.
+    // Utterances before the newest one, also those no longer in recent. The encoder
+    // does not see the end of an utterance. So the last one counts only when the
+    // next one starts or the recognizer is closed.
+    uint64_t segments = 0;
     std::vector<Segment> recent; // The last ones, oldest first. The newest can still be open.
 };
 
@@ -119,6 +126,8 @@ private:
 // Called without a lock: before a prediction is queued, on the recognizer's
 // thread, and before the worker claims it. Set only while no recognizer runs.
 extern std::function<void()> beforeQueue, beforeClaim;
+// 0 is the normal way. A negative value replays one group at a time.
+extern int replayWorkers;
 #endif
 
 } // namespace early

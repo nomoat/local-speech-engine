@@ -15,7 +15,7 @@ usage() { sed -n '4,6p' "$0" | cut -c3- >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 part=$2 option=${3:-}
-extra=(-DASR_STATE_EXPERIMENT)
+extra=(-DASR_STATE_EXPERIMENT -DASR_EARLY_VOICE_EXPERIMENT)
 case "$part:$option" in
     library:) ;;
     tests:) extra+=(-DEARLY_VOICE_TEST) ;;
@@ -67,7 +67,7 @@ library)
         module "$sdk" "$tmp/library/$sdk"
         # The test functions must not reach an app.
         xcrun nm -j "$tmp/library/$sdk/libLocalSpeechTrial.a" > "$tmp/symbols"
-        if grep -E 'lstx_test|beforeQueue|beforeClaim' "$tmp/symbols"; then echo "the library has test functions" >&2; exit 1; fi
+        if grep -E 'lstx_test|beforeQueue|beforeClaim|replayWorkers|ForTest' "$tmp/symbols"; then echo "the library has test functions" >&2; exit 1; fi
         grep -q '^_lstx_prepare$' "$tmp/symbols"
     done
     mv "$tmp/library"/* "$out/"
@@ -75,10 +75,12 @@ library)
 tests)
     objects macosx arm64-apple-macosx15.0 "$here/Handoff.cpp"
     frameworks=(-framework Accelerate -framework CoreML -framework CoreVideo -framework Foundation)
-    xcrun --sdk macosx clang++ -target arm64-apple-macosx15.0 "${flags[@]}" "$here/test_handoff.cpp" "$tmp"/macosx/*.o \
-        "${frameworks[@]}" -o "$tmp/early-voice-tests"
+    for name in handoff:early-voice-tests replay:early-voice-replay-tests; do
+        xcrun --sdk macosx clang++ -target arm64-apple-macosx15.0 "${flags[@]}" "$here/test_${name%%:*}.cpp" "$tmp"/macosx/*.o \
+            "${frameworks[@]}" -o "$tmp/${name#*:}"
+    done
     xcrun --sdk macosx clang++ -target arm64-apple-macosx15.0 "${flags[@]}" "$here"/{test_cache,CacheFolder}.cpp -o "$tmp/early-voice-cache-tests"
-    mv "$tmp/early-voice-tests" "$tmp/early-voice-cache-tests" "$out/"
+    mv "$tmp"/early-voice-{tests,replay-tests,cache-tests} "$out/"
     ;;
 tool)
     objects macosx arm64-apple-macosx15.0 "${encoder[@]}"

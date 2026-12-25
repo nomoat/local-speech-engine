@@ -39,6 +39,7 @@ struct CatchUp {
 
 #ifdef EARLY_VOICE_TEST
 std::function<void()> beforeQueue, beforeClaim;
+int replayWorkers = 0;
 #endif
 
 const char* name(Cause cause) {
@@ -315,25 +316,40 @@ class Handoff::Switch final : public asr::EncoderGroup {
         return Cause::none;
     }
 
-    void runNative(asr::Matrix& x, int previous) {
+    asr::EncoderGroup& cpu() {
         if (!native) native = makeNative();
         if (!native) throw std::runtime_error("cannot open the CPU encoder");
-        native->run(x, previous);
+        return *native;
     }
 
     // Gives the CPU engine the history before this group. The outputs are not
-    // needed: the decoder already used those of the accelerator.
+    // needed: the decoder already used those of the accelerator. The inputs are
+    // not needed afterwards.
     void replay(int previous) {
         const auto start = Clock::now();
+        int workers = kReplayWorkers;
+#ifdef EARLY_VOICE_TEST
+        if (replayWorkers) workers = replayWorkers;
+#endif
+        try {
+            if (workers < 0 || !cpu().rebuild(inputs.data(), previous, workers)) replayOneByOne(previous);
+        } catch (...) {
+            handoff->update([&](Segment& s) { s.replayMs = since(start); });
+            throw;
+        }
+        handoff->update([&](Segment& s) {
+            s.replayedGroups = previous / kRows;
+            s.replayMs = since(start);
+        });
+    }
+
+    // The plain way, for engines without rebuild, and the reference in tests.
+    void replayOneByOne(int previous) {
         const CatchUp mode;
         for (int at = 0; at < previous; at += kRows) {
             asr::Matrix x(kRows, asr::kAcoustic);
             std::copy_n(inputs.begin() + ptrdiff_t(at) * asr::kAcoustic, x.data.size(), x.data.begin());
-            runNative(x, at);
-            handoff->update([&](Segment& s) {
-                ++s.replayedGroups;
-                s.replayMs = since(start);
-            });
+            cpu().run(x, at);
         }
     }
 
@@ -362,7 +378,7 @@ public:
         }
         try {
             if (cause != Cause::none) replay(previous);
-            runNative(x, previous);
+            cpu().run(x, previous);
         } catch (...) {
             // The recognizer reports the failure and starts again with an empty history.
             native.reset();

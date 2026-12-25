@@ -2,7 +2,7 @@
 
 The first load of the [single-prediction encoder](../State/README.md) can take long on a new device. This experiment lets speech start on the CPU engine at once, while the encoder is prepared on another thread. A new utterance uses the Neural Engine route only if it is ready by then.
 
-**Status: written, not built or tested yet.** Off by default, not in the SDK, the product or the [lab app](../Lab/README.md). There is no iPhone app and no iPhone result. It does not make the load faster.
+**Status: an experiment.** The version before the faster rebuild was built and partly tested on a Mac. This version was not built or tested yet. Off by default, not in the SDK, the product or the [lab app](../Lab/README.md). There is no iPhone app and no iPhone result. It does not make the load faster.
 
 ## How it works
 
@@ -18,6 +18,8 @@ The first load of the [single-prediction encoder](../State/README.md) can take l
 
 - **Text** only grows. The decoder is not repeated, so nothing is lost or said twice. The text of a mixed utterance can differ from both pure engines.
 - **The price of a failure is a pause.** The rebuild repeats the encoder for that utterance so far. The recording and the voice detection go on, and the audio waits. `replayMs` has the time. A normal run has no double work.
+- **The rebuild** takes 16 groups at a time through one encoder block before the next block, on up to four threads. The plain way takes each group through all blocks, and so reads all weights again for each one. Every group still has its own four rows, and attention runs in the same order, so the history must be the same bit for bit. `early-voice-replay-tests` checks this. The code is in the engine behind `ASR_EARLY_VOICE_EXPERIMENT`, which only this folder defines.
+- **`finishedSegments`** does not count the last utterance until the next one starts or the recognizer is closed. The encoder does not see the end of an utterance.
 - **One worker thread** for the whole process prepares, predicts and releases the model. A call that never returns therefore costs one thread and one model, and a new preparation is refused as `LSTX_BUSY` until it ends.
 - **A stop during the load** returns at once. The late model is released and never used.
 
@@ -36,7 +38,7 @@ lstx_prepare(session, supplement, sha256, caches);       // Returns at once.
 
 `EarlyVoiceEngines.swift` connects this to the protocols of Impo, whose `LocalSpeechPipeline` stays as it is.
 
-All paths must be absolute. The compiled models are in `LocalSpeechEarlyVoice/models` inside the given cache folder. The code that restores them deletes everything else there. So a folder of that name is used only with the mark that this library made, and links, shared folders and a cache that overlaps the input are refused. The preparation then fails, and the CPU engine is not affected.
+All paths must be absolute. The compiled models are in `LocalSpeechEarlyVoice/models` inside the given cache folder. The code that restores them deletes everything else there. So a folder of that name is used only if it is empty or has the mark of this library: an empty private file with one name. Links and shared folders are refused. The cache folder must not be in the data folder, and the data and the supplement must not be in `LocalSpeechEarlyVoice`. Use a private cache folder of the app. These checks find mistakes, not a program of the same user that makes a valid mark or changes the folder at the same time. The preparation then fails, and the CPU engine is not affected.
 
 ## Build and test
 
@@ -48,8 +50,12 @@ Each part needs its own new folder outside any repository.
 ./build.sh "$OUT/tool" tool "$IMPO/ios/App/Sources"
 
 "$OUT/tests/early-voice-cache-tests" "$OUT/cache-tests"   # small files in a new folder
-"$OUT/tests/early-voice-tests" "$DATA" "$PCM"             # needs 40 s of audio
+"$OUT/tests/early-voice-replay-tests" "$DATA" "$PCM"      # needs 40 s of audio
+"$OUT/tests/early-voice-tests" "$DATA" "$PCM"             # a third argument selects tests by name
+"$OUT/tests/early-voice-replay-tests" "$DATA" "$PCM" benchmark
 ```
+
+`early-voice-replay-tests` compares all keys and values of the rebuilt history, and the next output, with the plain way. `benchmark` compares the time, the CPU time of the process and the memory of the plain way and of one, two and four threads after 5, 15, 25 and 30 s of speech. Use it only without a sanitizer.
 
 `early-voice-tests` uses the CPU encoder itself as the other encoder. Every text must then equal the plain CPU engine exactly, also with a failure at each single group. It needs no Core ML and says nothing about the accuracy or the masks of the real model.
 

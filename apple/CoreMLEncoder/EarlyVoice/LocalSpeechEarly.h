@@ -52,10 +52,11 @@ typedef enum {
 // Restores, compiles, loads and warms up the encoder. Only this call ever starts
 // that, also after a failure. supplement is the file from State/pack_state.py with
 // 800 rows. Its SHA-256 must be a constant of the signed app. cache is an existing
-// folder of the app, such as its Library/Caches, apart from the data and the
-// supplement. Only "LocalSpeechEarlyVoice" inside it is used, and only if this
-// library made it. Never fill that from outside: its receipt detects damage, not
-// manipulation. All paths must be absolute. A path that is refused is reported as a
+// folder of the app that only the app can change, such as its Library/Caches. It
+// must not be in the data folder. Only "LocalSpeechEarlyVoice" inside it is used,
+// and only if this library made it. The data and the supplement must not be in
+// that one. Never fill it from outside: the mark and the receipt detect mistakes
+// and damage, not manipulation. All paths must be absolute. A path that is refused is reported as a
 // failed preparation, and the CPU engine is not affected.
 LSTXStart lstx_prepare(LSTXSession *session, const char *supplement, const char *supplement_sha256, const char *cache);
 // Cancels a preparation or gives up the model, for example on memory pressure.
@@ -63,7 +64,8 @@ void lstx_unload(LSTXSession *session);
 
 // JSON with the state, the time of each stage, the last error and at most 32
 // recent utterances. It has no text and no audio, and errors are cut before a
-// path. Release it with free. NULL without memory.
+// path. "finishedSegments" does not count the last utterance until the next one
+// starts or the recognizer is closed. Release it with free. NULL without memory.
 char *lstx_copy_status(const LSTXSession *session);
 
 #ifdef __cplusplus

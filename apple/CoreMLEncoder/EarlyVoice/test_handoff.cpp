@@ -2,7 +2,7 @@
 // accelerator is the CPU encoder itself, so every text must equal the plain CPU
 // engine exactly, wherever the switch happens. Prints no text.
 //
-// usage: early-voice-tests <data folder> <mono PCM16, 16 kHz, at least 40 s>
+// usage: early-voice-tests <data folder> <mono PCM16, 16 kHz, at least 40 s> [part of a test name]
 #include "Handoff.h"
 #include "SegmentRecognizer.h"
 
@@ -193,12 +193,32 @@ void failureAnywhere(Audio audio) {
 }
 
 void lateInHistory(Audio longest) {
+    const auto expected = reference(longest);
+    for (const int workers : {0, -1, 1, 2, 4}) { // The normal way, one group at a time, and each number of threads.
+        const auto plan = std::make_shared<Plan>();
+        plan->failAt = 199; // The last group that 800 rows can hold.
+        const auto handoff = ready(plan);
+        const auto recognizer = open(handoff);
+        early::replayWorkers = workers;
+        CHECK(speak(recognizer.get(), longest) == expected);
+        early::replayWorkers = 0;
+        CHECK(matches(handoff->snapshot().recent.back(), 199, groups(longest.size()) - 199, 199, Cause::failed));
+    }
+}
+
+// An engine without rebuild must still work.
+struct Plain final : asr::EncoderGroup {
+    std::unique_ptr<asr::EncoderGroup> encoder = asr::nativeBlocks(segmentModel(model.get()), 0, 24);
+    void run(asr::Matrix& x, int previous) override { encoder->run(x, previous); }
+};
+
+void engineWithoutRebuild(Audio audio) {
     const auto plan = std::make_shared<Plan>();
-    plan->failAt = 199; // The last group that 800 rows can hold.
+    plan->failAt = 20;
     const auto handoff = ready(plan);
-    const auto recognizer = open(handoff);
-    CHECK(speak(recognizer.get(), longest) == reference(longest));
-    CHECK(matches(handoff->snapshot().recent.back(), 199, groups(longest.size()) - 199, 199, Cause::failed));
+    const auto recognizer = open(handoff, [] { return std::make_unique<Plain>(); });
+    CHECK(speak(recognizer.get(), audio) == reference(audio));
+    CHECK(matches(handoff->snapshot().recent.back(), 20, groups(audio.size()) - 20, 20, Cause::failed));
 }
 
 void longerThanHistory(Audio longest, Audio audio) {
@@ -443,12 +463,13 @@ struct BrokenOnce final : asr::EncoderGroup {
     }
 };
 
-void nativeFailure(Audio audio) {
+void nativeFailure(Audio audio, bool inRebuild) {
     const auto plan = std::make_shared<Plan>();
     plan->failAt = 10;
     const auto handoff = ready(plan);
     const auto left = std::make_shared<int>(4);
-    const auto recognizer = open(handoff, [left] { return std::make_unique<BrokenOnce>(left); });
+    const auto recognizer = inRebuild ? open(handoff) : open(handoff, [left] { return std::make_unique<BrokenOnce>(left); });
+    if (inRebuild) asr::rebuildFaultForTest = 25; // Block 2 of 24, on one of the threads.
     bool failed = false;
     for (size_t at = 0; !failed && at < audio.size(); at += 1600)
         failed = !lst_recognizer_push(recognizer.get(), audio.data() + at, std::min<size_t>(1600, audio.size() - at));
@@ -477,8 +498,8 @@ void boundedDiagnostics(Audio audio) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 3) {
-        std::fprintf(stderr, "usage: %s <data folder> <pcm>\n", argv[0]);
+    if (argc != 3 && argc != 4) {
+        std::fprintf(stderr, "usage: %s <data folder> <pcm> [part of a test name]\n", argv[0]);
         return 2;
     }
     model.reset(lst_model_open(argv[1], nullptr, nullptr), lst_model_close);
@@ -492,7 +513,10 @@ int main(int argc, char** argv) {
     std::memcpy(samples.data(), bytes.data(), samples.size() * 2);
     const Audio all(samples), shortOne = all.first(80000), other = all.subspan(160000, 72000), longest = all.first(36 * 16000);
 
-    const auto test = [](const char* name, auto body) {
+    int ran = 0;
+    const auto test = [&](const char* name, auto body) {
+        if (argc == 4 && !std::strstr(name, argv[3])) return;
+        ++ran;
         current = name;
         const int before = failures;
         const auto start = Clock::now();
@@ -520,9 +544,12 @@ int main(int argc, char** argv) {
     test("close the session first", [&] { closeInAnyOrder(shortOne, true); });
     test("close the recognizer first", [&] { closeInAnyOrder(shortOne, false); });
     test("failed preparation", [&] { failedPreparation(shortOne); });
-    test("failure of the CPU engine", [&] { nativeFailure(shortOne); });
+    test("engine without rebuild", [&] { engineWithoutRebuild(shortOne); });
+    test("failure of the CPU engine", [&] { nativeFailure(shortOne, false); });
+    test("failure of the rebuild", [&] { nativeFailure(shortOne, true); });
     test("one recognizer", [&] { oneRecognizer(); });
     test("bounded diagnostics", [&] { boundedDiagnostics(shortOne); });
-    std::printf("%s\n", failures ? "FAILED" : "PASSED");
-    return failures ? 1 : 0;
+    if (!ran) std::printf("no test has this name\n");
+    std::printf("%s\n", failures || !ran ? "FAILED" : "PASSED");
+    return failures || !ran ? 1 : 0;
 }

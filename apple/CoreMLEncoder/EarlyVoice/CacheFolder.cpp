@@ -55,7 +55,9 @@ bool hasMark(const fs::path& mark) {
         require(errno == ENOENT, "cannot read the mark of the model cache");
         return false;
     }
-    require(S_ISREG(info.st_mode) && info.st_uid == geteuid(), "the mark of the model cache is not valid");
+    // Anything else with this name belongs to something else.
+    require(S_ISREG(info.st_mode) && info.st_uid == geteuid() && info.st_size == 0 && info.st_nlink == 1 && !(info.st_mode & 077),
+            "the mark of the model cache is not valid");
     return true;
 }
 

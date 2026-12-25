@@ -10,10 +10,19 @@ namespace early {
 //
 // The code that fills the result deletes everything else in it. So this accepts
 // only a folder with the mark, or makes one, and the mark is outside the result.
-// Refuses an empty or relative path, a folder without the mark that is not empty,
-// one of another user or that others can change, links, and a cache that contains
-// the data or the supplement or lies in the data folder. It deletes nothing.
-// Throws the reason. All arguments are absolute paths that exist.
+// The mark is an empty private file with one name.
+//
+// Refuses
+// - an empty or relative path, or one that does not exist,
+// - a cache in the data folder, or data or a supplement in LocalSpeechEarlyVoice,
+// - LocalSpeechEarlyVoice without a valid mark, unless it is empty,
+// - that folder or models if it is a link, of another user, or if others can write,
+// - a link or a special file in models.
+// It deletes nothing and throws the reason.
+//
+// The path of cache itself can contain links, such as /var on iOS. The folder must
+// belong to the app. This finds mistakes. It does not protect against a program of
+// the same user that makes a valid mark or changes the folder at the same time.
 std::string cacheFolder(const std::string& cache, const std::string& data, const std::string& supplement);
 
 } // namespace early

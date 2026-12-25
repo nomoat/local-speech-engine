@@ -96,6 +96,32 @@ int main(int argc, char** argv) {
     fs::create_directory_symlink(target, deepModels / "key");
     check(refused(deep.string(), data, supplement) && kept(target / "unrelated"), "refuses a link in its models");
 
+    // A file with the name of the mark that this library did not make. The models
+    // beside it must stay.
+    const auto marked = [&](const char* name, const char* test, auto make) {
+        const auto cache = parent(name), own = cache / folder;
+        write(own / "models" / "unrelated");
+        make(own / ".local-speech-early-voice-1");
+        check(refused(cache.string(), data, supplement) && kept(own / "models" / "unrelated"), test);
+    };
+    const auto emptyFile = [](const fs::path& path, fs::perms mode) {
+        std::ofstream(path).close();
+        fs::permissions(path, mode);
+    };
+    const auto owner = fs::perms::owner_read | fs::perms::owner_write;
+    marked("full", "refuses a mark with content", [&](const fs::path& mark) {
+        write(mark);
+        fs::permissions(mark, owner);
+    });
+    marked("open", "refuses a mark that others can read", [&](const fs::path& mark) { emptyFile(mark, owner | fs::perms::group_read); });
+    marked("directory", "refuses a folder as the mark", [&](const fs::path& mark) { fs::create_directory(mark); });
+    emptyFile(root / "empty-file", owner);
+    marked("symbolic", "refuses a link as the mark", [&](const fs::path& mark) { fs::create_symlink(root / "empty-file", mark); });
+    marked("hard", "refuses a second name of an empty file", [&](const fs::path& mark) { fs::create_hard_link(root / "empty-file", mark); });
+    fs::permissions(target / "unrelated", owner);
+    marked("hard-full", "refuses a second name of another file", [&](const fs::path& mark) { fs::create_hard_link(target / "unrelated", mark); });
+    check(kept(target / "unrelated") && fs::exists(root / "empty-file"), "keeps the files behind the names");
+
     check(refused(data.string(), data, supplement) && !fs::exists(data / folder), "refuses the data folder");
     fs::create_directory(data / "sub");
     check(refused((data / "sub").string(), data, supplement) && fs::is_empty(data / "sub"), "refuses a folder in the data");
