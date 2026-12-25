@@ -4,7 +4,7 @@ One Core ML prediction for each 160 ms group, instead of 25. Attention and the h
 
 **Recommended: `--cache shift --rows 800` with `masked` resets**, for input that ends an utterance after 30 s, as the Impo voice detection does. The defaults of the tools are older: `slice`, 1280 rows and `fresh`. So always name these options.
 
-**Status: measured on one M5 Pro Mac, not on an iPhone.** It is not in the product or the SDK. The [lab app](../Lab/README.md#single-prediction-build) has it in a separate build, which was checked in a simulator only.
+**Status: measured on one M5 Pro Mac. There is no result of this encoder on an iPhone.** It is not in the product or the SDK. The [lab app](../Lab/README.md) has it in a separate build. The only iPhone result of that app is a run of the CPU engine.
 
 ## Mac results at `73a8295`
 
@@ -25,6 +25,23 @@ One recording of 61.5 s in real time. All Core ML routes used the same 800-row m
 - **Preparation, not part of the runs above:** a full run of the [lab app's run logic](../Lab/README.md) on this Mac, without its compiled models but with the system caches left as they were, took 250 ms to restore, 243 ms to compile, 6.00 s to load and 205 ms to warm up. The load can include preparation by the system. The two `ane` runs in the table loaded the model again in 0.119 s and 0.295 s. A device may have to prepare it more than once.
 
 **Less CPU time does not mean less energy.** Energy was not measured. An iPhone can place, prepare and run the model differently, so none of these numbers predict it.
+
+## Long recording at `d1a482a`
+
+Seven synthetic recordings, joined with pauses to 16 min 51.84 s, ran without a break on the same Mac: `native` once, and `ane` three times in one process. This was a fast replay with the real voice detection, so it says nothing about delay in real time.
+
+- **Segments:** both routes made 54, with the same starts, ends and reasons. The longest had 25.29 s. None was empty.
+- **Repeats:** the three `ane` passes gave the same text at the same places, with one prediction for each of 6,511 groups in each pass. So no effect of old state was seen after a masked reset.
+- **Text:** 17 of the 54 segments differed from `native`, by 55 characters in total.
+
+| Errors | `native` | `ane` |
+|---|---|---|
+| Chinese characters, real segments | 13 of 1,125 | 13 of 1,125 |
+| Chinese characters, 122 fixed segments | 19 | 19 |
+| English words, real segments | 242 of 1,730 | 236 of 1,730 |
+| English words, 122 fixed segments | 217 | 214 |
+
+The fixed segments are those of the next section. Compare the routes only within one row. The real cuts gave fewer errors in Chinese and more in English, for both routes, so this does not come from Core ML. These are the same few synthetic recordings and do not predict real meetings.
 
 ## Earlier results at `3caed17`
 

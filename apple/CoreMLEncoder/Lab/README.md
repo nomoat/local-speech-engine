@@ -11,7 +11,23 @@ There are two builds, which are two separate apps:
 | `encoder.supplement` from | `State/pack_state.py` | `pack.py` |
 | App file | `CoreMLStateLab-<platform>.app` | `CoreMLLab-<platform>.app` |
 
-**Status: version 0.2 is not built or tested yet.** The checks below are for version 0.1. There is no result with the Neural Engine on an iPhone from either app.
+**Status: version 0.2 passed its checks on one Mac and in one simulator, at `ea84952`. It has not run on an iPhone.** Version 0.1 gave one CPU result there. Neither version has given a Core ML result on an iPhone.
+
+| Version 0.2 | Passed | How |
+|---|---|---|
+| Builds of both apps, for a device and a simulator | 4 of 4 | No warnings. The device builds are unsigned. |
+| Run logic, the checks of version 0.1 | 40 of 40 | Mac, single prediction |
+| **Prepare ANE Model** | 22 of 22, 21 of 21 | Mac, single prediction and 25 segments |
+| Complete recording | Same as `73a8295` | Mac, single prediction: every update and the final text, for both routes |
+| Screens of version 0.1 | 13 of 13 | Simulator, single prediction |
+| New screens and interruption notices | 4 of 4 | Simulator, single prediction |
+| Slow loads and a process that ends in each stage | 7 of 7 | Simulator, a private copy with added delays |
+| First screen and **Prepare ANE Model** | 1 of 1 | Simulator, 25 segments |
+
+- **Not covered:** a real slow load, a long suspension by the system, a full disk, a small phone, and VoiceOver by ear. A simulator has no Neural Engine.
+- **Damaged models:** the digest check refuses ordinary damage of the compiled models, and the app prepares them again. If someone changes a model and also its recorded digest, Core ML can crash the process. This was seen on the Mac with version 0.2 and with the earlier code. The digest finds damage. It does not protect against someone who can write to the app's cache.
+
+Earlier checks, before version 0.2:
 
 | Checked | How |
 |---|---|
@@ -21,19 +37,29 @@ There are two builds, which are two separate apps:
 | 25 segments, run logic, 38 of 38 | Mac, at `fc83c2c` |
 | CPU conclusion and earlier comparisons, which only a device shows | A changed copy in the simulator, with invented numbers, at `1ec6866`. This tests the display, not performance. |
 
-Most simulator checks used a short recording to save time. Draw conclusions only from valid, manually started comparisons on a device.
+Most simulator checks, of both versions, used a short recording to save time. Draw conclusions only from valid, manually started comparisons on a device.
 
 The build draws the icon, a waveform, with `icon.py`.
 
+### First iPhone run at `d1a482a`
+
+One manual comparison with version 0.1 of **ANE Single** gave one valid run, with the CPU engine:
+
+| Audio | Process CPU | Share of one core | First text | Last audio to last text |
+|---|---|---|---|---|
+| 61.53 s | 21.58 s | 35.08% | 767 ms | 81 ms |
+
+**There was no valid Core ML run when the results were read.** So there is nothing to compare, no hardware trace, and no basis for a statement about CPU savings or energy on an iPhone.
+
 ### Why version 0.2
 
-One manual comparison with version 0.1 of **ANE Single** ran on an iPhone, at `d1a482a`:
+What happened to the second run of that comparison:
 
-- **Observed:** the CPU run finished and was saved. The app then restored and compiled the model in about a second. The system began its own preparation of the model, which was still unfinished in its cache afterwards. There was no report of the second run, not even an invalid one.
+- **Observed:** the app restored and compiled the model in about a second. The system began its own preparation of the model, which was still unfinished in its cache afterwards. There was no report, not even an invalid one.
 - **Likely, not proven:** the app went to the background about 33 s into the load. The only sign is the time of two system snapshots.
 - **Unknown:** if that preparation is only slow, got stuck, or if the process ended for another reason. A crash is not excluded.
 
-The system prepares a model for each device when it is first loaded, as [Apple explains](https://developer.apple.com/videos/play/wwdc2023/10049/) from 10:05. Version 0.1 showed 0% during this call, without a clock, and kept no record of it. Version 0.2 changes the feedback and the record. It does not make the load faster, and the models, the engine and the measurement are the same.
+The system prepares a model for each device when it is first loaded, as [Apple explains](https://developer.apple.com/videos/play/wwdc2023/10049/) from 10:05. Version 0.1 showed 0% during this call, without a clock, and kept no record of it. Version 0.2 changes the feedback and the record. Nothing shows that it loads faster: the models, the engine and the measurement are the same.
 
 ## Build
 

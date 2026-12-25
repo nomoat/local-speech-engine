@@ -11,7 +11,7 @@ This runs the real 24-block streaming encoder through Core ML, to find out wheth
 | Longest utterance | 48 s | 48 s, or 30 s for the recommended 800-row model |
 | Lab app | **ANE Speech**, the default build | **ANE Single**, a separate build |
 
-**Status: experiment only.** Verified on one M5 Pro Mac. There are no iPhone performance results, and energy was never measured. Both need the eight data files of the Impo trial. These are not the 320 MiB download of VoiceIME.
+**Status: experiment only.** The Core ML results are from one M5 Pro Mac. On an iPhone there is only [one run of the CPU engine](Lab/README.md#first-iphone-run-at-d1a482a), and no Core ML result yet. Energy was never measured. Both need the eight data files of the Impo trial. These are not the 320 MiB download of VoiceIME.
 
 | Commit | What was verified |
 |---|---|
@@ -20,7 +20,8 @@ This runs the real 24-block streaming encoder through Core ML, to find out wheth
 | `fc83c2c` | The shared runner gives the same text |
 | `1ec6866` | The [iPhone lab app](Lab/README.md) builds, and its flow works in a simulator |
 | `3caed17`, `73a8295` | The single-prediction encoder and its supplement. This page's encoder still gives the same text, and its supplement still restores byte for byte. |
-| `d1a482a` | Both builds of the lab app, and the display of the single-prediction build in a simulator |
+| `d1a482a` | Lab app 0.1: both builds, and the display of the single-prediction build in a simulator. One CPU run on an iPhone. |
+| `ea84952` | Lab app 0.2: both builds, its run logic on the Mac and its screens in a simulator. Not on an iPhone yet. |
 
 ## Mac results of the 25 segments at `d282c18`
 
