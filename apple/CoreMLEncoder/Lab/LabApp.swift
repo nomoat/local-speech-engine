@@ -440,7 +440,7 @@ struct ResultView: View {
                     Text("Heat or Low Power Mode may have affected these results.")
                 }
                 if session.order.count == 2 {
-                    Text("This comparison ran \(session.order[0].title) first and \(session.order[1].title) second. Use More to reverse the order and compare.")
+                    Text("\(isEarlier ? "The saved comparison" : "This comparison") ran \(session.order[0].title) first and \(session.order[1].title) second. Use More to reverse the order.")
                 }
                 Text("App CPU excludes system services. Lower CPU time does not establish lower energy use. The system decides which operations use the ANE.")
             }
