@@ -11,7 +11,7 @@ There are two builds, which are two separate apps:
 | `encoder.supplement` from | `State/pack_state.py` | `pack.py` |
 | App file | `CoreMLStateLab-<platform>.app` | `CoreMLLab-<platform>.app` |
 
-**Status: version 0.2 passed its checks on one Mac and in one simulator, at `ea84952`. It has not run on an iPhone.** Version 0.1 gave one CPU result there. Neither version has given a Core ML result on an iPhone.
+**Status: version 0.2 passed its checks on one Mac and in one simulator, at `ea84952`. It has not run on an iPhone.** Version 0.1 of **ANE Single** gave [one run of each route](#first-iphone-run-at-d1a482a) there. **ANE Speech** has no iPhone result.
 
 | Version 0.2 | Passed | How |
 |---|---|---|
@@ -43,23 +43,41 @@ The build draws the icon, a waveform, with `icon.py`.
 
 ### First iPhone run at `d1a482a`
 
-One manual comparison with version 0.1 of **ANE Single** gave one valid run, with the CPU engine:
+One manual comparison with version 0.1 of **ANE Single**, on one iPhone. Each route ran once. Both used the same recording, the same installed app and the same system version, and the voice detection cut at the same three places. The CPU engine ran first. The Core ML run started about 7 h 55 min later, so the conditions were not the same. Core ML was allowed to use the CPU and the Neural Engine.
 
-| Audio | Process CPU | Share of one core | First text | Last audio to last text |
-|---|---|---|---|---|
-| 61.53 s | 21.58 s | 35.08% | 767 ms | 81 ms |
+| | CPU engine | Core ML |
+|---|---|---|
+| Audio | 61.53 s | 61.53 s |
+| Process CPU | 21.58 s | 11.69 s |
+| Share of one core | 35.08% | 19.00% |
+| First text | 767 ms | 836 ms |
+| Last audio to last text | 81 ms | 226 ms |
+| Longest delay behind real time | 101 ms | 233 ms |
+| Highest sampled footprint | 173.5 MiB | 527.7 MiB |
+| Text updates and final texts | 136 and 3 | 136 and 3 |
 
-**There was no valid Core ML run when the results were read.** So there is nothing to compare, no hardware trace, and no basis for a statement about CPU savings or energy on an iPhone.
+- **CPU time** of the process was 9.89 s or 45.8% lower while it transcribed. System services are not counted.
+- **Delay** grew. First text came 69 ms later, and the end 145 ms later.
+- **Predictions** were 401, one for each 160 ms group. The median was 22.1 ms, the 95th percentile 25.5 ms and the longest 32.1 ms.
+- **The load** took 37.55 s, with 1.27 s of process CPU. It comes before the measured audio and is not in the CPU time above. The compiled files of the app were already in its cache. This is one value. Nothing shows what the system did in that time, and another load can be shorter or as long.
+- **Memory** of 386 MiB was listed by the system as neural memory. On this iPhone it is inside the footprint of the process, so the two must not be added. After the load the footprint was 448.3 MiB.
+- **Text** of the two routes differs by one punctuation mark in one of the three final texts. Of the 136 updates, 8 differ. Seven have the same text at another moment, and one has this mark.
+
+**Limits.** One run for each route, hours apart, and no reversed order. There is no hardware trace, so the share of the Neural Engine is not known. Energy was not measured. This says nothing about version 0.2, about [EarlyVoice](../EarlyVoice/README.md) or about the 25 segments, which have no iPhone result.
+
+**How the results arrived.** When they were first read, only the CPU run was saved. So that read had no Core ML run to compare. The Core ML run above came from a later attempt, with the app in the foreground.
 
 ### Why version 0.2
 
-What happened to the second run of that comparison:
+What was known about the first attempt of the Core ML run, before the later one succeeded:
 
 - **Observed:** the app restored and compiled the model in about a second. The system began its own preparation of the model, which was still unfinished in its cache afterwards. There was no report, not even an invalid one.
 - **Likely, not proven:** the app went to the background about 33 s into the load. The only sign is the time of two system snapshots.
 - **Unknown:** if that preparation is only slow, got stuck, or if the process ended for another reason. A crash is not excluded.
 
 The system prepares a model for each device when it is first loaded, as [Apple explains](https://developer.apple.com/videos/play/wwdc2023/10049/) from 10:05. Version 0.1 showed 0% during this call, without a clock, and kept no record of it. Version 0.2 changes the feedback and the record. Nothing shows that it loads faster: the models, the engine and the measurement are the same.
+
+The later run that succeeded does not explain the first attempt. It does not show why that one ended, or that a cache of the system was missing or invalid.
 
 ## Build
 

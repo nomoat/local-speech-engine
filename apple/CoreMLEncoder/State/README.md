@@ -4,7 +4,7 @@ One Core ML prediction for each 160 ms group, instead of 25. Attention and the h
 
 **Recommended: `--cache shift --rows 800` with `masked` resets**, for input that ends an utterance after 30 s, as the Impo voice detection does. The defaults of the tools are older: `slice`, 1280 rows and `fresh`. So always name these options.
 
-**Status: measured on one M5 Pro Mac. There is no result of this encoder on an iPhone.** It is not in the product or the SDK. The [lab app](../Lab/README.md) has it in a separate build. The only iPhone result of that app is a run of the CPU engine.
+**Status: measured on one M5 Pro Mac, and once on one iPhone.** It is not in the product or the SDK. The [lab app](../Lab/README.md) has it in a separate build. Its [first iPhone comparison](#one-iphone-comparison-at-d1a482a) has one run of each route.
 
 ## Mac results at `73a8295`
 
@@ -24,7 +24,28 @@ One recording of 61.5 s in real time. All Core ML routes used the same 800-row m
 - **Memory:** the process peak was 146 MiB with `ane` and 167 MiB with `native`. The system lists another 193 MiB of neural memory for `ane` in a separate account. The two are not one total.
 - **Preparation, not part of the runs above:** a full run of the [lab app's run logic](../Lab/README.md) on this Mac, without its compiled models but with the system caches left as they were, took 250 ms to restore, 243 ms to compile, 6.00 s to load and 205 ms to warm up. The load can include preparation by the system. The two `ane` runs in the table loaded the model again in 0.119 s and 0.295 s. A device may have to prepare it more than once.
 
-**Less CPU time does not mean less energy.** Energy was not measured. An iPhone can place, prepare and run the model differently, so none of these numbers predict it.
+**Less CPU time does not mean less energy.** Energy was not measured. An iPhone can place, prepare and run the model differently, so none of these Mac numbers predict it.
+
+## One iPhone comparison at `d1a482a`
+
+Version 0.1 of the lab app ran each route once on one iPhone, with the 800-row model and masked resets. The recording, the installed app and the system version were the same, and the voice detection cut at the same three places. The CPU engine ran first. The Core ML run started about 7 h 55 min later, so the conditions were not the same.
+
+| | CPU engine | Core ML, CPU and Neural Engine allowed |
+|---|---|---|
+| Process CPU for 61.53 s of audio | 21.58 s | 11.69 s |
+| Share of one core | 35.08% | 19.00% |
+| First text | 767 ms | 836 ms |
+| Last audio to last text | 81 ms | 226 ms |
+| Highest sampled footprint | 173.5 MiB | 527.7 MiB |
+
+- **CPU time** of the process was 45.8% lower while it transcribed. Work in system services is not counted. The Mac had about 65%. Neither number predicts the other.
+- **Delay** grew. First text came 69 ms later and the end 145 ms later.
+- **Predictions** were 401, one for each group. The median was 22.1 ms, the 95th percentile 25.5 ms and the longest 32.1 ms.
+- **The load** took 37.55 s, before the measured audio, with 1.27 s of process CPU. The compiled files of the app were already in its cache. This is one value. Nothing shows what the system did in that time, or how long another load takes.
+- **Memory** of 386 MiB was listed by the system as neural memory. On this iPhone it is inside the footprint of the process, so do not add it to the 527.7 MiB.
+- **Text** had 136 updates and 3 final texts on both routes. The final texts differ by one punctuation mark.
+
+There was no reversed order, no hardware trace and no energy measurement. "Allowed" does not show which hardware ran a prediction. [The lab app page](../Lab/README.md#first-iphone-run-at-d1a482a) has all values.
 
 ## Long recording at `d1a482a`
 
@@ -132,7 +153,8 @@ python check.py "$OUT/bin/coreml-state" "$DATA" "$OUT/shift-800" "$PCM" ane
 
 ## Known risks
 
-- An iPhone can refuse the full model for the Neural Engine, or place state and attention elsewhere.
+- An iPhone can refuse the full model for the Neural Engine, or place state and attention elsewhere. The one iPhone run has no trace, so this is still open.
+- On the one iPhone run, the load was long, the footprint was about three times that of the CPU engine, and text came later.
 - An utterance longer than the history is an error. Nothing falls back to the CPU engine.
 - The mask makes a short utterance cost as much as a long one.
 - The softmax and both products are Float16. The segmented experiment computes them in Float32.

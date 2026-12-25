@@ -4,7 +4,7 @@ This runs the real 24-block streaming encoder through Core ML, to find out wheth
 
 **Start with the [single-prediction encoder](State/README.md).** It is the recommended candidate: one Core ML prediction for each 160 ms, instead of the 25 described on this page. On one M5 Pro Mac it used about 65% less process CPU time than the product engine. This page has the 25-segment experiment, which came first, and the parts that both share.
 
-**To start speech while the model still loads,** see [EarlyVoice](EarlyVoice/README.md). It has a separate [test app](EarlyVoice/Demo/README.md) for manual checks. Tested on one Mac and in a simulator, not on an iPhone.
+**To start speech while the model still loads,** see [EarlyVoice](EarlyVoice/README.md). It has a separate [test app](EarlyVoice/Demo/README.md) for manual checks. Tested on one Mac and in a simulator, not on an iPhone. The iPhone result below is from the lab app, without it.
 
 | | 25 segments, this page | [Single prediction](State/README.md) |
 |---|---|---|
@@ -13,7 +13,7 @@ This runs the real 24-block streaming encoder through Core ML, to find out wheth
 | Longest utterance | 48 s | 48 s, or 30 s for the recommended 800-row model |
 | Lab app | **ANE Speech**, the default build | **ANE Single**, a separate build |
 
-**Status: experiment only.** The Core ML results are from one M5 Pro Mac. On an iPhone there is only [one run of the CPU engine](Lab/README.md#first-iphone-run-at-d1a482a), and no Core ML result yet. Energy was never measured. Both need the eight data files of the Impo trial. These are not the 320 MiB download of VoiceIME.
+**Status: experiment only.** Most Core ML results are from one M5 Pro Mac. On one iPhone, the single-prediction encoder and the CPU engine [ran once each](Lab/README.md#first-iphone-run-at-d1a482a), about 7 h 55 min apart. The process used 45.8% less CPU time with Core ML. First text and the end were slower, the footprint was larger, and the load took 37.55 s. The 25 segments have no iPhone result. No hardware trace exists for an iPhone. Energy was never measured. Both need the eight data files of the Impo trial. These are not the 320 MiB download of VoiceIME.
 
 | Commit | What was verified |
 |---|---|
@@ -22,7 +22,7 @@ This runs the real 24-block streaming encoder through Core ML, to find out wheth
 | `fc83c2c` | The shared runner gives the same text |
 | `1ec6866` | The [iPhone lab app](Lab/README.md) builds, and its flow works in a simulator |
 | `3caed17`, `73a8295` | The single-prediction encoder and its supplement. This page's encoder still gives the same text, and its supplement still restores byte for byte. |
-| `d1a482a` | Lab app 0.1: both builds, and the display of the single-prediction build in a simulator. One CPU run on an iPhone. |
+| `d1a482a` | Lab app 0.1: both builds, and the display of the single-prediction build in a simulator. On an iPhone, one run of the CPU engine and, in a later foreground attempt, one of the single-prediction encoder. |
 | `ea84952` | Lab app 0.2: both builds, its run logic on the Mac and its screens in a simulator. Not on an iPhone yet. |
 
 ## Mac results of the 25 segments at `d282c18`
