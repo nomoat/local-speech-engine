@@ -1,6 +1,8 @@
 // A manual test, not a product. It plays one fixed recording through the CPU
-// engine at its real speed, while Core ML is prepared, and shows what happens. No
-// microphone, sound, network or background use.
+// engine at its real speed, while Core ML is prepared, and shows what happens. A
+// person can choose that the model stays loaded for 20 s after a run. No
+// microphone, sound, network or background use. The rules are in DemoRun.swift,
+// which the Mac tool uses too.
 import LocalSpeechTrial
 import SwiftUI
 import UIKit
@@ -74,7 +76,7 @@ final class Demo: ObservableObject {
         let tapped = Monotonic.now // Before anything else, for the time from the tap.
         refresh()
         guard !isRunning, configured, missing.isEmpty, UIApplication.shared.applicationState == .active else { return }
-        session.setActive(true)
+        session.becameActive()
         // A new record for each run. Nothing of the last one is in it.
         let first = Record(identity: identity, accelerated: accelerated)
         // Reads the state when it is drawn, so an old one never replaces a stop.
@@ -115,8 +117,8 @@ final class Demo: ObservableObject {
     func useCPU() { change { $0.turnOff(.user) } }
     func useCoreML() { change { $0.turnOn() } }
     func memoryWarning() {
-        change { $0.turnOff(.memory) } // Also refuses to keep the model, in every phase.
-        session.release(by: "memory")
+        session.memoryWarning(run)
+        show()
     }
     func releaseModel() { session.release(by: "user") }
     func stop() {
@@ -124,23 +126,19 @@ final class Demo: ObservableObject {
         isStopping = isRunning
     }
 
-    /// Waits for one small file, because the system can suspend the app right after this.
     func enteredBackground() {
-        change { $0.stop(.background) }
-        session.setActive(false, reason: "background")
+        session.enteredBackground(run)
+        show()
         isStopping = isRunning
-        run?.save()
     }
 
-    /// A call, the control centre or the app switcher. The run goes on, as before,
-    /// but no model stays loaded after it.
     func resignedActive() {
-        run?.refuseToKeep("inactive")
-        session.setActive(false)
+        session.resignedActive(run)
+        show()
     }
 
     func becameActive() {
-        session.setActive(true)
+        session.becameActive()
         refresh()
     }
 }
@@ -165,7 +163,7 @@ struct DemoView: View {
                 if demo.history.count > 1 {
                     Section("Runs This Session") {
                         ForEach(Array(demo.history.enumerated()), id: \.element.run) { index, record in
-                            Text("Run \(demo.history.count - index) · \(RecordView.kind(record)), \(RecordView.outcome(record)). Tap to first text \(RecordView.optional(record.timing?.tapToFirstText))")
+                            Text("Run \(demo.history.count - index) · \(RecordView.kind(record)), \(RecordView.outcome(record)). Tap to first text \(RecordView.optional(record.timing?.tapToFirstText)), audio to first text \(RecordView.optional(record.firstTextAt))")
                                 .font(.subheadline)
                         }
                     }
@@ -206,7 +204,7 @@ struct DemoView: View {
                     Label("Missing encoder.supplement. CPU transcription remains available.", systemImage: "info.circle")
                 }
             } footer: {
-                Text("Playback is silent. Keep the app in the foreground or the run will stop.")
+                Text("Playback is silent. Keep the app in the foreground or the run will stop. An interruption such as a call or Control Center switches to CPU. You can allow Core ML again on return.")
             }
         }
     }
@@ -219,19 +217,24 @@ struct DemoView: View {
                     Text("The model will be released in about \(max(0, Int((until - Monotonic.now).rounded(.up)))) s. Tap Start before then to try to reuse it.")
                 }
                 Button("Release Now") { demo.releaseModel() }
-            } else if let reason = demo.model.releaseReason {
-                Text(Self.release(reason, seenAfter: demo.model.releaseSeenAfter)).font(.subheadline)
+            } else if let release = demo.model.release {
+                Text(Self.release(release)).font(.subheadline)
             }
         } footer: {
-            Text("Off by default for each session. Keeping the model uses memory. Runs start manually. The app releases the model after 20 seconds, on backgrounding, interruption or memory pressure, or when you choose CPU only or turn this off.")
+            Text("Off by default for each session. Keeping the model uses memory. Runs start manually. The app releases the model after 20 seconds, on backgrounding, interruption or memory pressure, or when you choose CPU only or turn this off. Only a complete, error-free run with a ready model can keep it.")
         }
     }
 
-    /// A request and its end are two events. The memory is a third, which the app cannot see.
-    private static func release(_ reason: String, seenAfter: Double?) -> String {
-        let why = RecordView.why(reason)
-        guard let seenAfter else { return "Release requested (\(why)). The model thread has yet to finish. If you start now, the CPU will go first." }
-        return "Model released (\(why)). The model thread was seen to finish \(String(format: "%.1f", seenAfter)) s after the request. The system decides when to reclaim memory."
+    /// A request, the end of the model thread and the memory are three things. The
+    /// app sees the first two, and only reads the footprint for the third.
+    private static func release(_ release: DemoSession.Release) -> String {
+        let why = RecordView.why(release.reason)
+        guard let seenAfter = release.seenAfter else {
+            return release.canBeSeen ? "Release requested (\(why)). The model thread has yet to finish. If you start now, the CPU will go first."
+                : "Release requested (\(why)). The model thread was no longer monitored, so its end time is unknown."
+        }
+        let footprint = { (value: Record.Memory?) in value.map { String(format: "%.0f MiB", $0.footprintMiB) } ?? "Unavailable" }
+        return "Model thread finished (\(why)). Observed \(String(format: "%.1f", seenAfter)) s after the request. Footprint changed from \(footprint(release.atRequest)) to \(footprint(release.whenSeen)). The system decides when to reclaim memory."
     }
 
     @ViewBuilder private var controls: some View {
@@ -278,6 +281,9 @@ struct RecordView: View {
                 else if record.failedCheckpoints > 0 && record.outcome != .ended { Text("Results saved. Missed checkpoints · \(record.failedCheckpoints).") }
             }
             LabeledContent("Core ML model", value: Self.kind(record))
+            if record.accelerated, !record.encoder.isEmpty {
+                LabeledContent("Utterances using Core ML", value: "\(record.encoder.filter { $0.coreMLGroups > 0 }.count) / \(record.encoder.count)")
+            }
             if let note = reuseNote { Text(note).font(.subheadline).foregroundStyle(.secondary) }
             if !isRunning, let retention = record.retention, retention.requested {
                 Text(retention.kept ? "Model kept for up to 20 seconds." : "Model released (\(Self.why(retention.reason))).").font(.subheadline).foregroundStyle(.secondary)
@@ -328,7 +334,7 @@ struct RecordView: View {
             }
             LabeledContent("CPU during audio", value: Self.optional(record.cpu?.audio) + (record.cpu?.includesPreparation == true ? " (includes setup)" : ""))
         } header: { Text("Timings") } footer: {
-            Text("All intervals use the same monotonic clock. Process CPU excludes system services and does not measure energy.")
+            Text("All intervals use the same monotonic clock. Process CPU excludes system services and does not measure energy. A fast load alone cannot confirm a system cache hit.")
         }
         Section {
             LabeledContent("At tap", value: Self.memory(record.memory?.atTap))
@@ -336,6 +342,9 @@ struct RecordView: View {
             if record.memory?.atReady != nil { LabeledContent("First seen ready", value: Self.memory(record.memory?.atReady)) }
             LabeledContent("Peak (sampled about once a second)", value: Self.memory(record.memory?.highest))
             LabeledContent("At end", value: Self.memory(record.memory?.atEnd))
+            if let before = record.releaseBefore {
+                Text(Self.release(before)).font(.subheadline).foregroundStyle(.secondary)
+            }
         } header: { Text("Memory") } footer: {
             Text("Process memory footprint. The system reports neural memory inside and outside the footprint separately. Keep these figures separate.")
         }
@@ -376,6 +385,13 @@ struct RecordView: View {
         return String(format: "%.0f MiB", value.footprintMiB) + part("inside", value.neuralInsideMiB) + part("outside", value.neuralOutsideMiB)
     }
 
+    /// The release before this run, which no record of an earlier run could have.
+    static func release(_ before: Record.Release) -> String {
+        let request = "Release requested \(optional(before.secondsBeforeTap)) before Start (\(why(before.reason)))."
+        guard let seen = before.secondsUntilSeen else { return request + " The model thread had not been seen to finish by then." }
+        return request + " The model thread was seen to finish \(optional(seen)) after the request. Footprint changed from \(memory(before.atRequest)) to \(memory(before.whenSeen))."
+    }
+
     static func why(_ reason: String) -> String {
         switch reason {
         case "expired": return "retention expired"
@@ -385,6 +401,7 @@ struct RecordView: View {
         case "background": return "app went into the background"
         case "inactive": return "app interrupted or inactive"
         case "memory", "off-memory": return "memory warning"
+        case "off-inactive": return "app interrupted"
         case "notRequested", "end": return "retention off"
         case "notReady": return "model not ready at end"
         case "stopped": return "run stopped"
@@ -444,6 +461,7 @@ struct RecordView: View {
         switch record.off {
         case .user: return "You switched to CPU."
         case .memory: return "Low memory. The CPU took over from Core ML."
+        case .inactive: return "Core ML stopped when the app became inactive. The CPU is still transcribing."
         case .busy: return "The previous model is still loading or closing. Using CPU for now. Try again later."
         case .unavailable:
             return record.controls.contains { $0.result == "unverified" } ? "Discarded an unchecked model. The CPU is still transcribing." : "Setup could not start. Using CPU for now."

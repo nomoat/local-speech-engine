@@ -52,8 +52,8 @@ struct Fingerprint: Equatable, Sendable {
         var result = Fingerprint()
         for url in urls {
             let path = url.path(percentEncoded: false)
-            guard let entry = entry(path, type: S_IFREG), access(path, R_OK) == 0 else { return nil }
-            result.entries[url.lastPathComponent] = entry
+            guard let file = Self.entry(path, type: S_IFREG), access(path, R_OK) == 0 else { return nil }
+            result.entries[url.lastPathComponent] = file
         }
         return result
     }
@@ -62,12 +62,13 @@ struct Fingerprint: Equatable, Sendable {
     /// regular file, such as a link, or if there is too much.
     static func tree(_ root: URL) -> Fingerprint? {
         let path = root.path(percentEncoded: false)
-        guard let top = entry(path, type: S_IFDIR), let names = try? FileManager.default.subpathsOfDirectory(atPath: path), names.count <= 4096 else { return nil }
+        guard let top = Self.entry(path, type: S_IFDIR), let names = try? FileManager.default.subpathsOfDirectory(atPath: path),
+              names.count <= 4096 else { return nil }
         var result = Fingerprint()
         result.entries[""] = top
         for name in names {
-            guard let entry = entry(path + "/" + name, type: S_IFREG) ?? entry(path + "/" + name, type: S_IFDIR) else { return nil }
-            result.entries[name] = entry
+            guard let item = Self.entry(path + "/" + name, type: S_IFREG) ?? Self.entry(path + "/" + name, type: S_IFDIR) else { return nil }
+            result.entries[name] = item
         }
         return result
     }
@@ -85,6 +86,12 @@ struct Seal: Sendable {
     let supplement: Fingerprint, cache: Fingerprint
 }
 
+/// A model that a run left loaded, and the moment of that decision.
+struct Kept: Sendable {
+    let seal: Seal
+    let since: Double
+}
+
 /// Everything that is shown and saved about one run. It has no text, no audio, no
 /// file name and no message of the system. All times are seconds since the audio
 /// started, unless the name says something else.
@@ -92,7 +99,7 @@ struct Record: Codable, Sendable {
     enum Outcome: String, Codable { case completed, stopped, background, failed, ended }
     enum Failure: String, Codable { case recording, data, engine, recognition, storage }
     /// Why the encoder is not wanted now.
-    enum Off: String, Codable { case user, memory, busy, unavailable }
+    enum Off: String, Codable { case user, memory, busy, unavailable, inactive }
     struct Stage: Codable, Equatable { var name: String, ms: Double }
     struct Preparation: Codable {
         var startedAt: Double
@@ -152,8 +159,10 @@ struct Record: Codable, Sendable {
     /// A model that an earlier run of this launch left loaded.
     struct Reuse: Codable {
         var offered: Bool // It was still there when this run started.
-        /// "reused", or why not: "expired", "user", "choice", "cpuOnly", "background",
-        /// "inactive", "memory", "data", "supplement", "cache", "gone", "unverified", "unused".
+        /// "reused", or why not. Released before this run: "expired", "user", "choice",
+        /// "cpuOnly", "background", "inactive", "memory", or what refused it after the
+        /// record of its run was written. Refused by the check of this run: "data",
+        /// "supplement", "cache". Else "gone", "unverified" or "unused".
         var result: String
         var heldSeconds: Double? // From the end of that run to this start, or to its release.
         var checkSeconds: Double? // The check of the files for this run.
@@ -164,6 +173,18 @@ struct Record: Codable, Sendable {
         var kept: Bool // The decision when the record was written. A later release is in the next record.
         var reason: String // "kept", or why it was released.
         var seconds: Double?
+    }
+
+    /// The last release of a model before this run, as this launch saw it. The
+    /// record of the run that had the model was already written by then.
+    struct Release: Codable {
+        var reason: String
+        var secondsBeforeTap: Double // From the request to the tap of this run.
+        /// From the request until a look found that the thread of the model had
+        /// ended, four times a second. Nil if no look found that before this tap.
+        /// It does not say when the system took the memory back.
+        var secondsUntilSeen: Double?
+        var atRequest: Memory?, whenSeen: Memory?
     }
 
     static let currentSchema = "early-voice-demo-2"
@@ -195,6 +216,7 @@ struct Record: Codable, Sendable {
     var memory: MemoryLog?
     var reuse: Reuse?
     var retention: Retention?
+    var releaseBefore: Release?
     var modelState: String? // The last state that the library reported.
 
     private static func stamp() -> String {
@@ -363,6 +385,9 @@ final class DemoRun: @unchecked Sendable {
         let voice: EarlyVoice? // For the next run. The library wants one for the app.
         let data: Fingerprint? // The fixed files that this engine was opened from.
         let saved: Bool
+        /// The run started a preparation, or an earlier run left it a model. So its
+        /// end is a release, unless the caller takes the model with handOver.
+        let hadModel: Bool
     }
     /// What an earlier run of this launch left.
     struct Start {
@@ -374,6 +399,11 @@ final class DemoRun: @unchecked Sendable {
         var tapped = Monotonic.now
         var cpuAtTap = Measure.cpu
         var isActive: @Sendable () -> Bool = { true } // The app is in the foreground and in use.
+        #if os(macOS)
+        /// Only in the Mac tool, which compares the text with a reference. The app
+        /// has no such thing, and keeps no text.
+        var text: (@Sendable (_ utterance: Int, _ text: String) -> Void)?
+        #endif
     }
 
     private static let block = 512 // 32 ms, as in the lab app.
@@ -395,14 +425,17 @@ final class DemoRun: @unchecked Sendable {
     // The model of an earlier run. Usable only after the files were checked for this run.
     private var offerIsValid = false
     private var preparedOnce = false
+    private var hadModel: Bool
     // Why the model must not stay loaded after this run. Set in every phase.
     private var denied: String?
-    // The model stays loaded for the caller, who has not taken it yet.
-    private var keeping = false, handedOver = false
+    // The model stays loaded for the caller, until the caller has taken it.
+    private var kept: Kept?
+    private var handedOver = false
 
     init(input: Input, store: Store, start: Start, record: Record, changed: @escaping @Sendable () -> Void) {
         self.input = input; self.store = store; self.options = start; self.voice = start.voice; self.data = start.data
         self.record = record; self.changed = changed
+        hadModel = start.offer != nil
     }
 
     private var elapsed: Double { start > 0 ? Monotonic.now - start : 0 }
@@ -427,10 +460,12 @@ final class DemoRun: @unchecked Sendable {
     }
 
     /// Also while the files are opened. Then no preparation starts with the audio.
+    /// The model stays loaded, except after a memory warning. After a warning or an
+    /// interruption, it does not stay loaded after the run either.
     func turnOff(_ reason: Record.Off) {
         lock.withLock {
-            if reason == .memory { deny("memory") }
-            guard record.phase != "closing", record.accelerated else { return }
+            if reason == .memory || reason == .inactive { deny(reason.rawValue) }
+            guard record.phase != "closing", record.accelerated, record.off != reason else { return }
             record.off = reason
             record.controls.append(.init(action: "off-\(reason.rawValue)", at: elapsed))
             voice?.allow(false)
@@ -438,9 +473,14 @@ final class DemoRun: @unchecked Sendable {
         }
     }
 
+    /// Only a person calls this, and only while the app is in use.
     func turnOn() {
         lock.withLock {
             guard record.phase == "running", record.accelerated, record.off != nil else { return }
+            guard options.isActive() else {
+                record.controls.append(.init(action: "on", at: elapsed, result: "inactive"))
+                return
+            }
             prepare()
         }
     }
@@ -449,21 +489,24 @@ final class DemoRun: @unchecked Sendable {
     /// that come while the run closes, such as the background.
     func refuseToKeep(_ reason: String) { lock.withLock { deny(reason) } }
 
-    /// The caller takes the model that this run left loaded, once. False if there
-    /// is none, also if something refused it in the meantime. Then it is released.
-    func handOver() -> Bool {
+    /// The caller takes the model that this run left loaded, once. Nil if there is
+    /// none, also if something refused it in the meantime. Then it is released.
+    func handOver() -> Kept? {
         lock.withLock {
-            guard keeping, denied == nil, !handedOver else { return false }
+            guard let kept, denied == nil, !handedOver else { return nil }
             handedOver = true
-            return true
+            return kept
         }
     }
+
+    /// What refused the model of this run first, if anything did.
+    var denial: String? { lock.withLock { denied } }
 
     /// Under the lock. After the hand-over the caller is responsible.
     private func deny(_ reason: String) {
         if denied == nil { denied = reason }
-        guard keeping, !handedOver else { return }
-        keeping = false
+        guard kept != nil, !handedOver else { return }
+        kept = nil
         voice?.allow(false)
         voice?.unload()
         record.retention = .init(requested: options.keep, kept: false, reason: reason)
@@ -490,6 +533,7 @@ final class DemoRun: @unchecked Sendable {
         case LSTX_STARTED:
             record.off = nil
             record.preparations.append(.init(startedAt: at))
+            hadModel = true
             text = "started"
         case LSTX_READY where first && !offerIsValid:
             // A loaded model that nothing checked for this run. The library does not
@@ -497,6 +541,7 @@ final class DemoRun: @unchecked Sendable {
             voice.allow(false)
             voice.unload()
             record.off = .unavailable
+            hadModel = true
             text = "unverified"
         case LSTX_READY:
             record.off = nil
@@ -520,19 +565,19 @@ final class DemoRun: @unchecked Sendable {
     func perform() async -> Result {
         var failure: Record.Failure?
         do { try store.begin(current) } catch {
-            let voice = lock.withLock { () -> EarlyVoice? in
+            lock.withLock {
                 record.phase = "closing"
-                self.voice?.allow(false)
-                self.voice?.unload()
-                record.retention = .init(requested: options.keep, kept: false, reason: "failed")
-                return self.voice
+                voice?.allow(false)
+                voice?.unload() // Also a model that an earlier run left.
+                record.retention = .init(requested: options.keep, kept: false, reason: "storage")
             }
-            return Result(record: end(.storage), voice: voice, data: data, saved: false)
+            _ = end(.storage)
+            return result(saved: false)
         }
         do { try await play() } catch { failure = (error as? Failed)?.reason ?? .engine }
-        // From here on, nothing can prepare the model again. It is released now,
-        // unless every condition for keeping it holds so far.
-        var reason = lock.withLock { () -> String? in
+        // From here on, nothing can prepare the model again. Its permission ends with
+        // the run. It is released now, unless every condition for keeping it holds so far.
+        let first = lock.withLock { () -> String? in
             record.phase = "closing"
             voice?.allow(false)
             record.modelState = voice?.status["state"] as? String ?? record.modelState
@@ -545,25 +590,27 @@ final class DemoRun: @unchecked Sendable {
             return reason
         }
         // Outside the lock, because it looks at files.
-        let seal = reason == nil ? input.seal : nil
-        if reason == nil, seal == nil { reason = "cache" }
+        let seal = first == nil ? input.seal : nil
         let last = lock.withLock { () -> Record in
             record.failure = stopReason == nil ? failure : nil
             record.outcome = stopReason ?? (failure == nil ? .completed : .failed)
-            // The last moment before the record is written. A refusal can have come since the first look.
-            let final = reason ?? denied
-            if final == nil { keeping = true } else if reason == nil { voice?.unload() }
-            record.retention = .init(requested: options.keep, kept: final == nil, reason: final ?? "kept",
-                                     seconds: final == nil ? DemoSession.keepSeconds : nil)
+            // The last moment before the record is written. A refusal can have come
+            // since the first look. Without a seal, nothing could check the model later.
+            let reason = first ?? denied ?? (seal == nil ? "cache" : nil)
+            if let seal, reason == nil { kept = Kept(seal: seal, since: Monotonic.now) } else { voice?.unload() }
+            record.retention = .init(requested: options.keep, kept: reason == nil, reason: reason ?? "kept",
+                                     seconds: reason == nil ? DemoSession.keepSeconds : nil)
             return record
         }
         let saved = (try? store.end(last)) != nil
+        if !saved { lock.withLock { deny("storage") } }
         // Does not wait for the thread of the model. While it still loads or releases
         // one, the library refuses another, and the next run says so and uses the CPU.
-        return lock.withLock {
-            if !saved { deny("storage") }
-            return Result(record: record, voice: voice, data: data, saved: saved)
-        }
+        return result(saved: saved)
+    }
+
+    private func result(saved: Bool) -> Result {
+        lock.withLock { Result(record: record, voice: voice, data: data, saved: saved, hadModel: hadModel) }
     }
 
     /// Under the lock, after the run. Why its model cannot stay loaded, or nil.
@@ -608,6 +655,7 @@ final class DemoRun: @unchecked Sendable {
         if stopped { return }
         let voice = try open()
         lock.withLock { record.timing?.open = lap() }
+        if stopped { return }
         checkOffer()
         guard let engines = try? voice.engines() else { throw Failed(reason: .engine) }
         let pipeline = LocalSpeechPipeline(engines: engines) { [weak self] in self?.receive($0) }
@@ -623,7 +671,12 @@ final class DemoRun: @unchecked Sendable {
             record.timing?.tapToAudio = start - options.tapped
             record.cpu = .init(beforeAudio: cpuAtAudio - options.cpuAtTap)
             record.memory?.atAudio = Measure.memory
-            if record.accelerated, record.off == nil { prepare() }
+            if record.accelerated, record.off == nil {
+                if options.isActive() { prepare() } else {
+                    record.off = .inactive
+                    record.controls.append(.init(action: "off-inactive", at: 0))
+                }
+            }
             return true
         }
         guard ready else { return }
@@ -782,6 +835,9 @@ final class DemoRun: @unchecked Sendable {
                 if record.firstTextAt == nil { record.firstTextAt = now }
                 // Only its length is looked at. The text is not kept.
                 if !text.isEmpty, record.timing?.tapToFirstText == nil { record.timing?.tapToFirstText = Monotonic.now - options.tapped }
+                #if os(macOS)
+                options.text?(id, text)
+                #endif
                 change(id) {
                     $0.textUpdates += 1
                     if $0.firstTextAt == nil {
@@ -818,20 +874,30 @@ final class Flag: @unchecked Sendable {
 /// Everything that outlives one run in this launch: the open engine, and a model
 /// that can stay loaded for a short time. No screen here, so a command line
 /// program can use the same logic. Nothing starts by itself: only start, which a
-/// person calls, makes a run.
+/// person calls, makes a run. After perform, give the run and its result to finish.
+/// Until then, tell the run about stops, warnings and interruptions, and always
+/// tell this object too.
 final class DemoSession: @unchecked Sendable {
     static let keepSeconds = 20.0
 
-    /// For the screen. Times are seconds of the monotonic clock.
+    /// For the screen. Times are seconds of the monotonic clock, and never saved.
     struct Status: Sendable {
         var keptUntil: Double? // A model is loaded and waits for the next run.
-        /// The last request to release a model, and why.
-        var releaseReason: String?
-        var releaseRequestedAt: Double?
-        /// How long after the request the library reported that its model thread
-        /// ended. Nil while that was not seen. It says nothing about when the
-        /// system takes the memory back.
-        var releaseSeenAfter: Double?
+        var release: Release? // The last request to release a model.
+    }
+    /// A request and its end are two events: the library returns at once and
+    /// releases the model on its own thread. The memory is a third, which only the
+    /// system decides.
+    struct Release: Sendable {
+        var reason: String
+        var requestedAt: Double
+        /// How long after the request a look found that the thread of the model had
+        /// ended, four times a second. Nil while no look found that.
+        var seenAfter: Double?
+        /// False if nothing looks any more: the engine was closed, or a run started
+        /// that could make a new thread, which a look could not tell from the old one.
+        var canBeSeen = true
+        var atRequest: Record.Memory?, whenSeen: Record.Memory?
     }
 
     private let input: Input
@@ -840,13 +906,23 @@ final class DemoSession: @unchecked Sendable {
     private let lock = NSLock()
     private var voice: EarlyVoice?
     private var data: Fingerprint?
-    private var kept: (seal: Seal, since: Double)?
+    private var kept: Kept?
     private let active = Flag(true) // Its own lock, because a run asks while it holds its own.
-    // A new value makes every timer and every watch of before do nothing.
-    private var generation = 0
     private var state = Status()
+    // Each kept model and each watch has its own number. A timer or a watch with an
+    // older number does nothing. So it can neither release a newer model nor keep
+    // one longer, and it never reports on another thread.
+    private var keepNumber = 0, watchNumber = 0
+    private var timer: DispatchSourceTimer?
     // What happened to the last kept model before a run could take it.
-    private var lost: (reason: String, heldSeconds: Double)?
+    private var lost: (reason: String, heldSeconds: Double?)?
+    private var releaseIsRecorded = true
+    #if os(macOS)
+    /// Only in the Mac tool, which compares the text with a reference and looks at
+    /// the library. Set it before the first run. The app has no such thing.
+    var text: (@Sendable (_ utterance: Int, _ text: String) -> Void)?
+    var library: [String: Any] { lock.withLock { voice?.status ?? [:] } }
+    #endif
 
     init(input: Input, store: Store, changed: @escaping @Sendable () -> Void) {
         self.input = input; self.store = store; self.changed = changed
@@ -854,13 +930,50 @@ final class DemoSession: @unchecked Sendable {
 
     var status: Status { lock.withLock { state } }
 
-    /// A person starts a run. A CPU run releases a kept model first.
+    // MARK: Events of the app
+    // `run` is the one that finish has not got yet, if there is one. The screen and
+    // the Mac tool both call these, on one thread, so that they react the same way.
+
+    func memoryWarning(_ run: DemoRun?) {
+        run?.turnOff(.memory) // Also refuses to keep the model, in every phase.
+        release(by: "memory")
+    }
+
+    /// A call, the control centre or the app switcher. The run goes on with the CPU
+    /// engine, and no model stays loaded after it. Core ML comes back only if a
+    /// person allows it again.
+    func resignedActive(_ run: DemoRun?) {
+        run?.turnOff(.inactive)
+        setActive(false)
+    }
+
+    /// Waits for one small file, because the system can suspend the app right after this.
+    func enteredBackground(_ run: DemoRun?) {
+        run?.stop(.background)
+        setActive(false, reason: "background")
+        run?.save()
+    }
+
+    func becameActive() { setActive(true) }
+
+    // MARK: Runs
+
+    /// A person starts a run. Only a run that may use Core ML can take a kept
+    /// model, and only before its time is over. Else the model is released first.
     func start(record: Record, keep: Bool, tapped: Double = Monotonic.now, changed: @escaping @Sendable () -> Void) -> DemoRun {
         let run = lock.withLock { () -> DemoRun in
-            generation += 1 // Timers of before are void now.
             var record = record
-            var start = DemoRun.Start(voice: voice, data: data, keep: keep, tapped: tapped)
+            var start = DemoRun.Start(voice: voice, data: data, keep: keep && record.accelerated, tapped: tapped)
             start.isActive = { [active] in active.value }
+            #if os(macOS)
+            start.text = text
+            #endif
+            // First, because a release below belongs to the record of the next run.
+            if let release = state.release, !releaseIsRecorded {
+                record.releaseBefore = .init(reason: release.reason, secondsBeforeTap: tapped - release.requestedAt, secondsUntilSeen: release.seenAfter,
+                                             atRequest: release.atRequest, whenSeen: release.whenSeen)
+                releaseIsRecorded = true
+            }
             if let kept {
                 let held = tapped - kept.since
                 if !record.accelerated {
@@ -868,15 +981,24 @@ final class DemoSession: @unchecked Sendable {
                 } else if held >= Self.keepSeconds {
                     release("expired") // The timer had no turn yet.
                 } else {
+                    // The run has it now. No timer can release it any more.
                     start.offer = kept.seal
                     start.heldSeconds = held
+                    record.reuse = .init(offered: true, result: "unused", heldSeconds: held)
                     self.kept = nil
+                    endTimer()
                     state.keptUntil = nil
                 }
             }
             if let lost {
                 record.reuse = .init(offered: false, result: lost.reason, heldSeconds: lost.heldSeconds)
                 self.lost = nil
+            }
+            if record.accelerated {
+                // This run can make a new thread for a model. No look can tell it from
+                // one that still ends, so nothing looks at that one any more.
+                watchNumber += 1
+                if state.release?.seenAfter == nil { state.release?.canBeSeen = false }
             }
             record.memory = .init(atTap: Measure.memory)
             return DemoRun(input: input, store: store, start: start, record: record, changed: changed)
@@ -889,28 +1011,36 @@ final class DemoSession: @unchecked Sendable {
     /// kept it and nothing has refused that since.
     func finish(_ run: DemoRun, _ result: DemoRun.Result) {
         lock.withLock {
+            // The engine that was asked to release is gone, and its thread with it.
+            if voice !== result.voice, state.release?.seenAfter == nil { state.release?.canBeSeen = false }
             voice = result.voice
             data = result.data
-            generation += 1
-            let mine = generation
             if !active.value { run.refuseToKeep("inactive") }
-            if run.handOver(), let seal = input.seal {
-                let now = Monotonic.now
-                kept = (seal, now)
+            if let taken = run.handOver() {
+                kept = taken
                 lost = nil
-                state = Status(keptUntil: now + Self.keepSeconds)
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.keepSeconds) { [weak self] in self?.expire(mine) }
-            } else if result.record.accelerated {
+                keepNumber += 1
+                state = Status(keptUntil: taken.since + Self.keepSeconds)
+                startTimer(keepNumber, after: taken.since + Self.keepSeconds - Monotonic.now)
+            } else {
                 // Released by the run, or here. Either way a request, not yet a fact.
                 voice?.allow(false)
                 voice?.unload()
-                requested(result.record.retention?.kept == true ? "inactive" : result.record.retention?.reason ?? "end")
+                let retention = result.record.retention
+                if retention?.kept == true {
+                    // Refused after the record was written. The next record says why.
+                    let reason = run.denial ?? "inactive"
+                    lost = (reason, nil)
+                    requested(reason)
+                } else if result.hadModel {
+                    requested(retention?.reason ?? "end")
+                }
             }
         }
         changed()
     }
 
-    /// Gives up a kept model. Does nothing without one. "user", "choice", "memory" or "closed".
+    /// Gives up a kept model. Does nothing without one. "user", "choice" or "memory".
     func release(by reason: String) {
         lock.withLock { if kept != nil { release(reason) } }
         changed()
@@ -918,16 +1048,33 @@ final class DemoSession: @unchecked Sendable {
 
     /// False as soon as the app is not in front, also for a short interruption.
     /// A kept model is released, and a run that ends meanwhile keeps none.
-    func setActive(_ value: Bool, reason: String = "inactive") {
+    private func setActive(_ value: Bool, reason: String = "inactive") {
         active.value = value
         lock.withLock { if !value, kept != nil { release(reason) } }
         changed()
     }
 
-    private func expire(_ mine: Int) {
+    /// Under the lock. The time is exact to about 0.1 s, so that the model does not
+    /// stay much longer than promised.
+    private func startTimer(_ number: Int, after seconds: Double) {
+        endTimer()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
+        timer.schedule(deadline: .now() + max(0, seconds), leeway: .milliseconds(100))
+        timer.setEventHandler { [weak self] in self?.expire(number) }
+        timer.resume()
+        self.timer = timer
+    }
+
+    /// Under the lock.
+    private func endTimer() {
+        timer?.cancel()
+        timer = nil
+    }
+
+    private func expire(_ number: Int) {
         lock.withLock {
-            // A later start, release or run has taken over.
-            guard mine == generation, kept != nil else { return }
+            // A start, a release or a newer model came first.
+            guard number == keepNumber, kept != nil else { return }
             release("expired")
         }
         changed()
@@ -937,32 +1084,34 @@ final class DemoSession: @unchecked Sendable {
     private func release(_ reason: String) {
         if let kept { lost = (reason, Monotonic.now - kept.since) }
         kept = nil
+        endTimer()
         voice?.allow(false)
         voice?.unload()
         requested(reason)
     }
 
-    /// Under the lock. The library returns at once and releases the model on its
-    /// own thread, so the request and its end are two events.
+    /// Under the lock, after the library was asked to release a model.
     private func requested(_ reason: String) {
-        generation += 1
-        let mine = generation
-        state = Status(releaseReason: reason, releaseRequestedAt: Monotonic.now)
-        watch(mine, tries: 120)
+        state = Status(release: Release(reason: reason, requestedAt: Monotonic.now, canBeSeen: voice != nil, atRequest: Measure.memory))
+        releaseIsRecorded = false
+        watchNumber += 1
+        if voice != nil { watch(watchNumber, tries: 120) }
     }
 
-    private func watch(_ mine: Int, tries: Int) {
+    /// Looks four times a second, for at most 30 s.
+    private func watch(_ number: Int, tries: Int) {
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self else { return }
             let again = self.lock.withLock { () -> Bool in
-                guard mine == self.generation, let at = self.state.releaseRequestedAt else { return false }
+                guard number == self.watchNumber, let release = self.state.release, release.seenAfter == nil else { return false }
                 if (self.voice?.status["threadAlive"] as? NSNumber)?.boolValue == false {
-                    self.state.releaseSeenAfter = Monotonic.now - at
+                    self.state.release?.seenAfter = Monotonic.now - release.requestedAt
+                    self.state.release?.whenSeen = Measure.memory
                     return false
                 }
                 return tries > 1
             }
-            if again { self.watch(mine, tries: tries - 1) } else { self.changed() }
+            if again { self.watch(number, tries: tries - 1) } else { self.changed() }
         }
     }
 }
