@@ -284,7 +284,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.overlayState.seconds = seconds
             }, preview: { [weak self] text in
                 guard let self, self.transcriber?.draft.id == draft.id else { return }
-                self.overlayState.transcribedText = String(text.suffix(48))
+                self.overlayState.transcribedText = OverlayState.tail(text)
                 if self.phase == .recording {
                     if !showedText {
                         let ms = self.milliseconds(since: self.beganAt)

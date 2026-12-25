@@ -23,6 +23,14 @@ class OverlayState: ObservableObject {
         seconds = 0
         message = ""
     }
+
+    /// The text for the preview. A long transcript loses its start in steps,
+    /// so the lines in view do not wrap again with every new word.
+    static func tail(_ text: String, keep: Int = 1_500, step: Int = 500) -> String {
+        let count = text.count
+        guard count > keep + step else { return text }
+        return String(text.dropFirst((count - keep) / step * step))
+    }
 }
 
 /// A borderless, non-activating floating panel that sits at the bottom-center
@@ -49,30 +57,39 @@ class RecordingOverlayWindow: NSPanel {
     }
 
     func show(state: OverlayState, position: OverlayPosition) {
-        let content = OverlayContent(state: state)
+        place(state: state, position: position)
+        alphaValue = 1
+        orderFrontRegardless()
+    }
+
+    /// Sets the content and the frame without showing the panel.
+    func place(state: OverlayState, position: OverlayPosition) {
+        let content = OverlayContent(state: state, position: position)
         let hosting = NSHostingView(rootView: content)
         hosting.translatesAutoresizingMaskIntoConstraints = false
         contentView = hosting
         hostingView = hosting
 
-        // Position at top-center or bottom-center based on settings.
-        let size = CGSize(width: 360, height: 140)
-        let fixedEdgeDistance: CGFloat = 30
+        // The panel is transparent and has room for the full preview. The
+        // bubble stays near the chosen screen edge and grows away from it.
         if let screen = NSScreen.main {
+            let size = Self.size
             let x = screen.visibleFrame.midX - size.width / 2
             let y: CGFloat
             switch position {
             case .bottom:
-                y = screen.visibleFrame.minY + fixedEdgeDistance
+                y = screen.visibleFrame.minY + Self.edgeDistance
             case .top:
-                y = screen.visibleFrame.maxY - size.height - fixedEdgeDistance
+                y = screen.visibleFrame.maxY - size.height - Self.edgeDistance
             }
             setFrame(CGRect(origin: CGPoint(x: x, y: y), size: size), display: false)
         }
-
-        alphaValue = 1
-        orderFrontRegardless()
     }
+
+    static let size = CGSize(width: 680, height: 400)
+    static let edgeDistance: CGFloat = 30
+    /// Distance from the panel edge to the bubble.
+    static let bubbleInset: CGFloat = 44
 
     func hide() {
         orderOut(nil)
@@ -85,6 +102,7 @@ class RecordingOverlayWindow: NSPanel {
 
 private struct OverlayContent: View {
     @ObservedObject var state: OverlayState
+    let position: OverlayPosition
 
     var body: some View {
         WaveformView(
@@ -94,9 +112,9 @@ private struct OverlayContent: View {
             isProcessing: state.isProcessing,
             isCompleting: state.isCompleting,
             seconds: state.seconds,
-            message: state.message
+            message: state.message,
+            edge: position == .top ? .top : .bottom
         )
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .padding(.top, 8)
+        .padding(position == .top ? .top : .bottom, RecordingOverlayWindow.bubbleInset)
     }
 }

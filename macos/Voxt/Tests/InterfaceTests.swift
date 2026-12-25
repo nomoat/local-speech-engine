@@ -41,6 +41,61 @@ struct InterfaceTests {
         window.close()
     }
 
+    /// The preview grows with the text to at least ten lines, then keeps the
+    /// newest lines. The panel has room for it at both screen positions.
+    static func testPreview() throws {
+        func height(_ text: String) -> CGFloat {
+            let view = NSHostingView(rootView: WaveformView(audioLevel: 0, isRecording: true,
+                                                            transcribedText: text).fixedSize())
+            view.layoutSubtreeIfNeeded()
+            return view.fittingSize.height
+        }
+        func lines(_ count: Int) -> String { (1...count).map { "Line \($0)" }.joined(separator: "\n") }
+        let one = height(lines(1)), ten = height(lines(10)), many = height(lines(60))
+        precondition(ten >= one + 9 * 16, "ten lines must all show: \(one) \(ten)")
+        precondition(many >= ten && many == height(lines(200)), "the preview stops growing: \(ten) \(many)")
+        let bubble = WaveformView.previewHeight + 60
+        precondition(many <= bubble && bubble + RecordingOverlayWindow.bubbleInset <= RecordingOverlayWindow.size.height,
+                     "the panel must hold the full preview: \(many)")
+        precondition(WaveformView.previewWidth + 40 < RecordingOverlayWindow.size.width)
+
+        precondition(OverlayState.tail("It is nice out") == "It is nice out")
+        let long = String(repeating: "It is nice out. Let us walk in the park. ", count: 150)
+        let cut = OverlayState.tail(long), next = OverlayState.tail(long + "OK")
+        precondition(cut.count >= 1_500 && cut.count < 2_000 && long.hasSuffix(cut))
+        precondition(next == cut + "OK", "new words must not move the start of the preview")
+
+        let sample = String(repeating: "It is nice out. Let us walk in the park. ", count: 40) + "This is the latest sentence."
+        try snapshot(WaveformView(audioLevel: 0.6, isRecording: true, transcribedText: sample, seconds: 245),
+                     name: "listening-long", width: 600, height: 340)
+        let three = "It is nice out. Let us walk in the park. Turn on the reminder for tomorrow’s meeting. AI is changing how we live. " +
+            "It is nice out. Let us walk in the park. Turn on the reminder for tomorrow’s meeting. AI is changing how we live. " +
+            "It is nice out. Let us walk in the park. "
+        try snapshot(WaveformView(audioLevel: 0.83, isRecording: true, transcribedText: three, seconds: 83),
+                     name: "listening-lines", width: 600, height: 150)
+        let state = OverlayState()
+        state.isRecording = true
+        state.audioLevel = 0.6
+        state.seconds = 245
+        state.transcribedText = sample
+        for position in OverlayPosition.allCases {
+            let panel = RecordingOverlayWindow()
+            panel.place(state: state, position: position)
+            guard let view = panel.contentView else { fatalError("panel content") }
+            precondition(panel.frame.size == RecordingOverlayWindow.size)
+            view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.8))
+            view.displayIfNeeded()
+            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { fatalError("bitmap") }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            guard let png = bitmap.representation(using: .png, properties: [:]) else { fatalError("png") }
+            try png.write(to: URL(fileURLWithPath: CommandLine.arguments[1])
+                .appendingPathComponent("panel-\(position.rawValue).png"))
+            panel.hide()
+        }
+        print("PASS  preview shows 10 lines, stops at \(Int(many)) pt, keeps the newest text, fits the panel")
+    }
+
     static func testFn(manager: HotkeyManager) throws {
         let fn = UInt16(kVK_Function)
         func receive(_ type: CGEventType, _ code: UInt16, _ flags: CGEventFlags) {
@@ -315,7 +370,8 @@ struct InterfaceTests {
             try snapshot(view, name: tab.rawValue, width: 760, height: 560, dark: tab == .history)
         }
         try snapshot(WaveformView(audioLevel: 0.83, isRecording: true, transcribedText: transcript.text,
-                                  seconds: 83), name: "listening", width: 340, height: 120)
+                                  seconds: 83), name: "listening", width: 600, height: 120)
+        try testPreview()
         try snapshot(WaveformView(audioLevel: 0, isRecording: false, transcribedText: "", isCompleting: true,
                                   message: "Copied. Press ⌘V to paste."), name: "done", width: 340, height: 100)
         print("PASS  rendered settings, hotkeys, history, about and overlays without using the microphone")

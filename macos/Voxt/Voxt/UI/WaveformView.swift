@@ -8,7 +8,14 @@ struct WaveformView: View {
     var isCompleting: Bool = false
     var seconds: Int = 0
     var message: String = ""
+    /// The screen edge that the bubble stays at while it grows with the text.
+    var edge: VerticalEdge? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The text preview. Its height follows the text up to about twelve
+    /// lines of Chinese. After that the oldest lines leave at the top.
+    static let previewWidth: CGFloat = 520
+    static let previewHeight: CGFloat = 252
 
     private var duration: String {
         if seconds >= 3_600 {
@@ -22,7 +29,7 @@ struct WaveformView: View {
     @State private var phases: [Double] = (0..<16).map { Double($0) * 0.4 }
     @State private var animTimer: Timer?
     @State private var appeared = false
-    @State private var textScrollID = UUID()
+    @State private var textHeight: CGFloat = 0
     @State private var spinAngle: Double = 0
 
     /// Whether we have text to show (drives expansion)
@@ -32,7 +39,9 @@ struct WaveformView: View {
     private var isCompact: Bool { !hasText }
 
     private var cornerRadius: CGFloat { isCompact ? 24 : 20 }
-    private var textOverflows: Bool { transcribedText.count > 38 }
+    private var textOverflows: Bool { textHeight > Self.previewHeight + 0.5 }
+    private var alignment: Alignment { edge == .top ? .top : edge == .bottom ? .bottom : .center }
+    private var scaleAnchor: UnitPoint { edge == .bottom ? .bottom : .top }
 
     var body: some View {
         VStack(spacing: isCompact ? 0 : 8) {
@@ -78,40 +87,25 @@ struct WaveformView: View {
 
             // Keep text visible during recognition to avoid layout flicker.
             if hasText {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 0) {
-                            Text(transcribedText)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.85))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .id(textScrollID)
-
-                            Spacer().frame(width: 4)
-                        }
-                    }
-                    .frame(maxWidth: 260)
-                    .mask(
-                        HStack(spacing: 0) {
-                            if textOverflows {
-                                LinearGradient(
-                                    colors: [.clear, .white],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                                .frame(width: 16)
-                                .transition(.opacity)
-                            }
-                            Color.white
-                        }
-                    )
-                    .onChange(of: transcribedText) {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo(textScrollID, anchor: .trailing)
-                        }
-                    }
+                NewestLines(width: Self.previewWidth, limit: Self.previewHeight) {
+                    Text(transcribedText)
+                        .font(.system(size: 13, weight: .medium))
+                        .lineSpacing(3)
+                        .foregroundStyle(.white.opacity(0.9))
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
                 }
+                .clipped()
+                .mask(
+                    VStack(spacing: 0) {
+                        if textOverflows {
+                            LinearGradient(colors: [.clear, .white], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 22)
+                        }
+                        Color.white
+                    }
+                )
                 .transition(.opacity)
             }
         }
@@ -127,10 +121,10 @@ struct WaveformView: View {
         )
         .animation(.spring(response: 0.4, dampingFraction: 0.55, blendDuration: 0.1), value: isCompact)
         .animation(.spring(response: 0.4, dampingFraction: 0.55, blendDuration: 0.1), value: hasText)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .scaleEffect(appeared || reduceMotion ? 1.0 : 0.5, anchor: .top)
+        .scaleEffect(appeared || reduceMotion ? 1.0 : 0.5, anchor: scaleAnchor)
         .opacity(appeared ? 1.0 : 0.0)
         .animation(.spring(response: 0.35, dampingFraction: 0.5, blendDuration: 0.1), value: appeared)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
         .onAppear {
             if !reduceMotion { startAnimating() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
@@ -234,5 +228,28 @@ struct WaveformView: View {
     private func stopAnimating() {
         animTimer?.invalidate()
         animTimer = nil
+    }
+}
+
+/// Short text keeps its own width. Text that needs more than one line takes
+/// the full width, and its height follows the text up to a limit. Taller
+/// text keeps its last lines in view and extends past the top edge.
+private struct NewestLines: Layout {
+    var width: CGFloat
+    var limit: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let unwrapped = content.sizeThatFits(.unspecified)
+        if unwrapped.width <= width {
+            return CGSize(width: unwrapped.width, height: min(unwrapped.height, limit))
+        }
+        let wrapped = content.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        return CGSize(width: width, height: min(wrapped.height, limit))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: CGPoint(x: bounds.minX, y: bounds.maxY), anchor: .bottomLeading,
+                              proposal: ProposedViewSize(width: bounds.width, height: nil))
     }
 }
