@@ -8,6 +8,7 @@ struct StateInfo {
     int blocks = 0, rows = 0;
     CoreMLState::Reset reset = CoreMLState::Reset::fresh;
     std::string allowedUnits; // Read back from the model.
+    CoreMLState::Layout layout;
 };
 NSDictionary* describe(const StateInfo& info);
 

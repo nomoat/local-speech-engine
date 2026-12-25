@@ -8,6 +8,8 @@
 #import <Foundation/Foundation.h>
 #include <arm_neon.h>
 
+#include <time.h>
+
 #include <chrono>
 #include <stdexcept>
 #include <string>
@@ -22,6 +24,9 @@ constexpr int kRows = 4; // Time steps in one 160 ms group.
 inline double since(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
+
+// CPU time of the calling thread, in milliseconds.
+inline double threadCPUMs() { return double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e6; }
 
 std::string text(NSError* error);
 NSURL* fileURL(const std::string& path);
@@ -56,6 +61,14 @@ public:
                                                 (__bridge CFDictionaryRef)attributes, &pixels);
         if (status != kCVReturnSuccess) throw std::runtime_error("cannot allocate a Core ML buffer");
         array = [[MLMultiArray alloc] initWithPixelBuffer:pixels shape:shape];
+        // A row can be longer than its values. Everything here uses the real length.
+        const bool usable = array && array.dataType == MLMultiArrayDataTypeFloat16 && [array.shape isEqual:shape] &&
+                            CVPixelBufferGetIOSurface(pixels) && CVPixelBufferGetBytesPerRow(pixels) >= size_t(width) * 2;
+        if (!usable) {
+            array = nil;
+            CVPixelBufferRelease(pixels);
+            throw std::runtime_error("Core ML does not take a buffer of " + std::to_string(width) + " x " + std::to_string(height));
+        }
     }
     ~Buffer() {
         array = nil;
@@ -81,6 +94,13 @@ public:
         const Lock lock(pixels, 0);
         body(lock.base, lock.stride);
     }
+    // The same for reading only.
+    template <typename Body> void inspect(Body body) const {
+        const Lock lock(pixels, kCVPixelBufferLock_ReadOnly);
+        body(static_cast<const uint8_t*>(lock.base), lock.stride);
+    }
+    size_t bytesPerRow() const { return CVPixelBufferGetBytesPerRow(pixels); }
+    size_t bytes() const { return CVPixelBufferGetDataSize(pixels); }
     void read(asr::Matrix& x) const {
         check(x);
         const Lock lock(pixels, kCVPixelBufferLock_ReadOnly);

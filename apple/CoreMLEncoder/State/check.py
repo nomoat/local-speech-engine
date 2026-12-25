@@ -4,8 +4,10 @@
 usage: check.py <coreml-state> <data folder> <new export with 800 or 1280 rows> <pcm> [cpu|ane]
 
 Runs one step at a time, with local files only: pack, restore, damaged
-supplements, compile, resets, and the whole recording on both engines. It checks
-correctness, not speed, and never prints transcripts. Needs about 400 MB in the
+supplements, compile, the history probe, resets, and the whole recording on both
+engines. An export with --cache append has no supplement yet, so it is compiled
+as it is, with any number of rows. It checks correctness, not speed, and never
+prints transcripts. Needs about 400 MB in the
 temporary folder, which it removes at the end. Run it with the Python that made
 the export.
 """
@@ -99,10 +101,30 @@ def check_restore(tool, data, export, work):
     return restored
 
 
-def check_speech(tool, data, compiled, pcm, route):
+def check_history(tool, data, compiled, route, append):
+    """Made-up input, no audio: lengths, limits and failures in one process."""
+    probes = {reset: command(tool, "probe", data, compiled, route, reset) for reset in ("fresh", "masked")}
+    for reset, probe in probes.items():
+        failed = [c["check"] for c in probe["checks"] if not c["passed"]]
+        require(probe["passed"] and not failed, f"history probe, {reset}: {failed}")
+        require(probe["cache"] == ("append" if append else "shift"), "the tool loaded another kind of history")
+    require(probes["fresh"]["outputsFNV1a"] == probes["masked"]["outputsFNV1a"], "hidden rows change the result of the probe")
+    # Three failures in each. masked starts once more for each of them, fresh for every utterance.
+    counts = {reset: probe["historyClears" if append else "states"] for reset, probe in probes.items()}
+    require(counts["masked"] == 4 and counts["fresh"] > 4, f"unexpected resets in the probe: {counts}")
+    # Not an error, but each one is a copy that the measurements must show.
+    missed = sum(probe["missedOutputBackings"] for probe in probes.values())
+    print(f"history: {len(probes['fresh']['checks'])} checks with fresh and with masked, {probes['fresh']['rows']} rows, equal outputs, "
+          f"{missed} outputs returned outside the given memory")
+
+
+def check_speech(tool, data, compiled, pcm, route, append):
     # Exits with an error if old history changes the result after a reset.
     reset = command(tool, "compare", data, compiled, route, pcm, 30, "masked")
-    require(reset["sameAfterReset"] and reset["states"] == 1, "a reset is not exact")
+    count = reset["historyClears"] if append else reset["states"]
+    require(reset["sameAfterReset"] and count == 1, "a reset is not exact")
+    other = command(tool, "compare", data, compiled, route, pcm, 30, "fresh")
+    require(other["sameAfterReset"] and other["outputsFNV1a"] == reset["outputsFNV1a"], "fresh and masked give other outputs")
 
     runs = {"native": command(tool, "run", data, "native", "-", pcm, "fast", 1),
             "state": command(tool, "run", data, route, compiled, pcm, "fast", 2, "masked")}
@@ -111,6 +133,7 @@ def check_speech(tool, data, compiled, pcm, route):
         require(run["complete"] and all(p["samples"] == samples for p in run["passes"]), f"{name}: did not use the whole recording")
     require(runs["state"]["passesHaveEqualUpdates"], "two passes differ")
     require(runs["state"]["state"]["allowedUnits"] == route, "wrong compute units")
+    require(runs["state"]["state"]["cache"] == ("append" if append else "shift"), "the run loaded another kind of history")
     native, passes = runs["native"]["passes"][0], runs["state"]["passes"]
     groups = passes[0]["coreML"]["groups"]
     require(groups > 0 and all(p["coreML"]["groups"] == p["coreML"]["predictions"] == groups for p in passes), "missing predictions")
@@ -135,9 +158,13 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # So that the folder is removed.
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
-        restored = check_restore(tool, data, export, work)
+        append = json.loads((export / "manifest.json").read_text())["settings"]["cache"] == "append"
+        if append:
+            print("restore: skipped, an export with --cache append has no supplement yet")
+        restored = export if append else check_restore(tool, data, export, work)
         command(tool, "compile", restored, work / "compiled")
-        check_speech(tool, data, work / "compiled", pcm, route)
+        check_history(tool, data, work / "compiled", route, append)
+        check_speech(tool, data, work / "compiled", pcm, route, append)
     print(f"PASS, Core ML allowed to use: {route}")
 
 

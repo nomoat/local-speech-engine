@@ -318,14 +318,24 @@ struct Run {
         if (coreML) {
             const auto stats = coreML->takeStats();
             if (stats.states) result[@"coreMLStates"] = @{@"created" : @(stats.states), @"wallMs" : @(stats.stateMs)};
-            result[@"coreML"] = @{
+            NSMutableDictionary* core = [@{
                 @"groups" : @(stats.groups),
                 @"predictions" : @(stats.predictions),
                 @"predictWallMs" : @(stats.predictMs),
                 @"convertWallMs" : @(stats.convertMs),
                 @"groupPredictMs" : summary(stats.groupMs),
                 @"missedOutputBackings" : @(stats.missedBackings)
-            };
+            } mutableCopy];
+            // Only encoders that measure these report them.
+            if (!stats.runMs.empty()) {
+                core[@"groupRunMs"] = summary(stats.runMs);
+                core[@"predictCallerCPUMs"] = @(stats.predictCallerCPUMs);
+                core[@"convertCallerCPUMs"] = @(stats.convertCallerCPUMs);
+            }
+            if (stats.appendMs > 0 || stats.clears)
+                core[@"history"] = @{@"appendWallMs" : @(stats.appendMs), @"appendCallerCPUMs" : @(stats.appendCallerCPUMs),
+                                     @"clears" : @(stats.clears), @"clearWallMs" : @(stats.clearMs)};
+            result[@"coreML"] = core;
         }
         return result;
     }

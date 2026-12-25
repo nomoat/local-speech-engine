@@ -4,6 +4,7 @@
 //   coreml-state compile <package folder> <new compiled folder>
 //   coreml-state plan <compiled> <cpu|ane|all|gpu>
 //   coreml-state compare <data> <compiled> <cpu|ane|all|gpu> <pcm> [seconds] [fresh|masked]
+//   coreml-state probe <data> <compiled> <cpu|ane|all|gpu> <fresh|masked>
 //   coreml-state run <data> <native|cpu|ane|all|gpu> <compiled or -> <pcm> <realtime|fast> [passes] [fresh|masked]
 #include "Benchmark.h"
 #include "PackageRestore.h"
@@ -14,6 +15,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <limits>
 #include <iostream>
 #include <stdexcept>
 
@@ -63,6 +66,14 @@ int run(const std::vector<std::string>& args) {
     std::cerr << "coreml-state: " << [report[@"error"] UTF8String] << '\n';
     return 3;
 }
+
+// FNV-1a of the bytes, to compare the outputs of two processes.
+uint64_t hashOf(const std::vector<float>& values, uint64_t hash = 0xcbf29ce484222325ull) {
+    const auto* bytes = reinterpret_cast<const uint8_t*>(values.data());
+    for (size_t i = 0; i < values.size() * sizeof(float); ++i) hash = (hash ^ bytes[i]) * 0x100000001b3ull;
+    return hash;
+}
+NSString* hex(uint64_t value) { return [NSString stringWithFormat:@"%016llx", (unsigned long long)value]; }
 
 struct Error {
     double difference = 0, reference = 0, largest = 0, peak = 0;
@@ -144,8 +155,95 @@ int compare(const std::vector<std::string>& args) {
             @"audioSeconds" : @(double(pcm.size()) / 16000), @"predictions" : @(stats.predictions), @"states" : @(stats.states),
             @"allowedUnits" : @(state->allowedUnits().c_str()), @"firstGroupPredictMs" : @(stats.groupMs.front()),
             @"groupPredictMs" : summary(stats.groupMs), // Includes the first group.
-            @"byPosition" : positions, @"sameAfterReset" : @(change == 0), @"largestChangeAfterReset" : @(change)});
+            @"byPosition" : positions, @"sameAfterReset" : @(change == 0), @"largestChangeAfterReset" : @(change),
+            @"cache" : @(state->layout().cache.c_str()), @"historyClears" : @(stats.clears),
+            // Of all Core ML outputs. fresh and masked must give the same value.
+            @"outputsFNV1a" : hex(hashOf(outputs[2], hashOf(outputs[1], hashOf(outputs[0]))))});
     return change == 0 ? 0 : 3;
+}
+
+// The same made-up input for group g of every utterance: values from -1 to 1.
+// It is not speech, so this only shows if the history is handled exactly.
+asr::Matrix groupInput(int group) {
+    asr::Matrix x(4, asr::kAcoustic);
+    uint32_t seed = 0x9E3779B9u * uint32_t(group + 1);
+    for (float& value : x.data) {
+        seed = seed * 1664525u + 1013904223u;
+        value = float(int32_t(seed >> 8) - (1 << 23)) / float(1 << 23);
+    }
+    return x;
+}
+
+// Utterances of several lengths in one process, with failures between them,
+// and no audio. Every output must be equal, bit for bit, to that of the same
+// groups in a first utterance. A row that stays visible, is lost, or is not
+// finite changes it.
+int probe(const std::vector<std::string>& args) {
+    auto model = openModel(args[1]);
+    const auto reset = parseReset(args[4]);
+    CoreMLState state(args[2], parseUnits(args[3]), dataSources(), segmentModel(model.get()), reset);
+    requireUnits(state, args[3]);
+    const int full = state.rows() / 4, brief = std::min(6, full), middle = std::max(brief, full / 2);
+
+    // Groups 0 to count - 1. The group `bad` gets a value that is not a number.
+    const auto utter = [&](int count, int bad = -1) {
+        std::vector<float> outputs;
+        for (int group = 0; group < count; ++group) {
+            auto x = groupInput(group);
+            if (group == bad) x.data[0] = std::numeric_limits<float>::quiet_NaN();
+            state.run(x, 4 * group);
+            outputs.insert(outputs.end(), x.data.begin(), x.data.end());
+        }
+        return outputs;
+    };
+    const auto startsWith = [](const std::vector<float>& all, const std::vector<float>& part) {
+        return !part.empty() && all.size() >= part.size() && std::memcmp(all.data(), part.data(), part.size() * sizeof(float)) == 0;
+    };
+    const auto refused = [](auto body) {
+        try {
+            body();
+        } catch (const std::exception&) {
+            return true;
+        }
+        return false;
+    };
+    NSMutableArray* checks = [NSMutableArray new];
+    bool passed = true;
+    const auto check = [&](NSString* name, bool ok) {
+        [checks addObject:@{@"check" : name, @"passed" : @(ok)}];
+        passed = passed && ok;
+    };
+
+    // A failure here is not a check: without these two there is nothing to compare.
+    const auto first = utter(brief);
+    const auto longest = utter(full); // Uses the first and the last row of the history.
+    check(@"a full utterance after a short one starts with the same outputs", startsWith(longest, first));
+    check(@"a group after the last row is refused", refused([&] {
+              auto x = groupInput(full);
+              state.run(x, 4 * full);
+          }));
+    check(@"a short utterance after a full one and a refused group is the same", utter(brief) == first);
+    check(@"a group with a value that is not a number is refused", refused([&] { utter(middle, std::min(2, middle - 1)); }));
+    check(@"a short utterance after that failure is the same", utter(brief) == first);
+    check(@"a group that does not continue the history is refused", refused([&] {
+              auto x = groupInput(0);
+              state.run(x, 0);
+              x = groupInput(2);
+              state.run(x, 8);
+          }));
+    check(@"a short utterance after that refusal is the same", utter(brief) == first);
+    check(@"a half utterance is the start of the full one", startsWith(longest, utter(middle)));
+    check(@"a second full utterance is the same", utter(full) == longest);
+
+    const auto stats = state.takeStats();
+    print(@{@"kind" : @"history probe with made-up input, no audio and no transcript", @"settings" : @(state.settings().c_str()),
+            @"cache" : @(state.layout().cache.c_str()), @"reset" : @(args[4].c_str()), @"allowedUnits" : @(state.allowedUnits().c_str()),
+            @"rows" : @(state.rows()), @"groupsOfAFullUtterance" : @(full), @"predictions" : @(stats.predictions),
+            @"states" : @(stats.states), @"historyClears" : @(stats.clears), @"missedOutputBackings" : @(stats.missedBackings),
+            @"checks" : checks, @"passed" : @(passed),
+            // Of the full utterance. fresh and masked must give the same value.
+            @"outputsFNV1a" : hex(hashOf(longest))});
+    return passed ? 0 : 3;
 }
 
 } // namespace
@@ -171,8 +269,9 @@ int main(int argc, char** argv) {
                 return 0;
             }
             if (args.size() >= 5 && args.size() <= 7 && command == "compare") return compare(args);
+            if (args.size() == 5 && command == "probe") return probe(args);
             if (args.size() >= 6 && args.size() <= 8 && command == "run" && (args[5] == "realtime" || args[5] == "fast")) return run(args);
-            std::cerr << "usage: coreml-state restore|compile|plan|compare|run ... (see apple/CoreMLEncoder/State/README.md)\n";
+            std::cerr << "usage: coreml-state restore|compile|plan|compare|probe|run ... (see apple/CoreMLEncoder/State/README.md)\n";
             return 2;
         } catch (const std::exception& error) {
             std::cerr << "coreml-state: " << error.what() << '\n';

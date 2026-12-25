@@ -90,6 +90,7 @@ Everything is behind `ASR_STATE_EXPERIMENT`, which only this folder sets.
 | `cosines`, `sines` | 1 × 1 × 55 × 4 | rows of the native rotary table for this position |
 | `mask` | 1 × 1 × 1 × rows | 0 for a visible row, −32768 for a hidden one |
 | `begin`, `end` | 4, Int32 | where to write. Only with `--cache slice` |
+| `keys_NN`, `values_NN` | 1 × 8 × 110 × rows, 1 × 8 × 128 × rows | the history of block NN. Only with [`--cache append`](#history-outside-the-state---cache-append), which has no state |
 
 Each block has two states: keys, 1 × 8 × 110 × rows, and values, 1 × 8 × 128 × rows. Keys omit the padding that is always zero. The output is `x_out`, 1 × 880 × 1 × 4.
 
@@ -100,6 +101,67 @@ Each block has two states: keys, 1 × 8 × 110 × rows, and values, 1 × 8 × 12
 **Reset.** `fresh` takes a new state of zeros for each utterance. `masked` keeps the memory and hides every old row until it is overwritten. Both must give the same result. After any error, the next utterance gets a new state. A group that does not continue the history in the state is an error.
 
 **Pilot.** `--blocks N` puts only the first N blocks in Core ML. The CPU engine runs the others, so the text is still complete.
+
+## History outside the state, `--cache append`
+
+**Status: code only. It was never exported, built or run.** Nothing below is a result. It is not in the lab app, in a supplement or in [EarlyVoice](../EarlyVoice/README.md), and `pack_state.py` refuses it.
+
+`shift` writes the whole history again for every group. `append` is a trial of the opposite. The history is no Core ML state. `CoreMLState` owns it, in one buffer for each block and kind, and the model takes these 48 buffers as inputs. The model returns only the four new rows of every block, in `new_keys` and `new_values`. `CoreMLState` then copies those rows into the history, about 0.37 MiB for a group.
+
+- **Attention** covers the same rows. Inside the model, the scores of the history and of the four new rows are joined before one softmax. The order of the sums differs from `shift`, so small differences in Float16 are possible and the text must be checked again.
+- **Places.** Row i of an utterance is at place i, as with `slice`. The mask hides every place from the current group on. A place becomes visible after its rows were added.
+- **Hidden rows must be finite.** A hidden row still enters the products, and zero times a value that is not finite is not zero. So only rows that passed a check are added, and the memory is set to zero before the first use and after every failure.
+- **Reset.** `fresh` sets the used rows to zero for each utterance. `masked` leaves them and hides them. Both must give the same outputs.
+- **Failures.** A wrong position, a group after the last row, a group that does not continue the history, a failed prediction and an output that is not finite all end the utterance with an error. The next utterance starts from an empty history. This also holds for `shift` and `slice` now.
+- **Refused models.** The manifest names the cache. The loaded model must have exactly the inputs, states and outputs of that cache, with their shapes and types. A returned output with another shape or type is an error.
+
+**What is not known.** If Core ML gives the history to the Neural Engine where it is, or copies it for every prediction. If the model runs on the Neural Engine at all. If a group, a load or the memory is smaller than with `shift`. The buffers for the history are 70 MiB of values for 800 rows, in this process, and their rows can have padding.
+
+### Try it
+
+`$PYTHON` is the Python that made the other exports.
+
+```sh
+"$PYTHON" export_state.py "$DATA" "$OUT/append-800" --cache append --rows 800
+"$PYTHON" check.py "$OUT/bin/coreml-state" "$DATA" "$OUT/append-800" "$PCM" ane
+"$OUT/bin/coreml-state" compile "$OUT/append-800" "$OUT/append-800-compiled"
+"$OUT/bin/coreml-state" plan "$OUT/append-800-compiled" ane > "$OUT/append-plan.json"
+"$OUT/bin/coreml-state" probe "$DATA" "$OUT/append-800-compiled" ane masked
+"$OUT/bin/coreml-state" compare "$DATA" "$OUT/append-800-compiled" ane "$PCM" 30 masked
+"$OUT/bin/coreml-state" run "$DATA" ane "$OUT/append-800-compiled" "$PCM" realtime 1 masked > "$OUT/append.json"
+```
+
+`probe` needs no audio. It runs short, half and full utterances with made-up input in one process, with a group after the last row, a value that is not a number and a skipped group between them. Each output must equal that of the same groups in the first utterance, bit for bit. Exit code 3 means that a check failed, and `checks` names it. `check.py` runs it with `fresh` and `masked`, and also `compare` with both, and wants equal `outputsFNV1a`. For `append` it skips the supplement.
+
+The made-up input is not speech. If the model does not refuse the value that is not a number, that check fails. This then says how the hardware treats such a value, and the other checks still count.
+
+### Measure it
+
+Run `native`, `shift` and `append` on one Mac in one series, in real time, in mirrored order, one at a time, with the same recording and both models at 800 rows and `masked`. Leave no run out. Compare these for the whole path:
+
+| Value | Why |
+|---|---|
+| `processCPUMs`, `recognizerCallerCPUMs`, `firstTextMs`, `finishMs`, `worstLagMs`, `pushMs` | The result that counts. One group time does not explain them. |
+| `coreML.groupRunMs` | A group on the calling thread: conversions, prediction, and the copy of the new rows. It leaves out a new state and clearing the history. |
+| `coreMLStates.wallMs`, `coreML.history.clearWallMs` | That part, at the start of an utterance |
+| `coreML.groupPredictMs`, `predictCallerCPUMs` | The prediction alone, and the CPU time of the caller inside it. A copy inside Core ML shows here or in `processCPUMs`. |
+| `coreML.history.appendWallMs`, `appendCallerCPUMs`, `convertWallMs` | The work outside the prediction |
+| `missedOutputBackings` | Outputs that Core ML returned in its own memory. Each one is a copy. Up to three for a group. |
+| `sampledMemory`, `memory`, `state.appHistoryBytes` | Footprint and neural memory. The history is in the footprint of the process. Do not add counts. |
+| `load`, and a hardware trace of the predictions | As for `shift`. A trace shows time on the Neural Engine, not the whole cost. |
+
+Process CPU leaves out system services, and nothing here measures energy.
+
+**It failed, and should not go to a phone, if** one of these holds on the Mac.
+
+- `check.py` fails, or `probe` or `compare` gives exit code 3.
+- The errors of `compare` grow with the position, or are clearly above those of `shift` for the same audio.
+- The text of the long recording or of the fixed segments is worse than with `shift`. Use the same counts as [above](#long-recording-at-d1a482a).
+- The plan keeps the attention or the large inputs off the Neural Engine, where `shift` had them on it.
+- `groupRunMs`, `processCPUMs` and `finishMs` are not clearly below `shift` in both orders. A lower `groupPredictMs` alone is not enough, because the copy can move elsewhere.
+- The footprint with neural memory is above that of `shift`.
+
+A pass on the Mac does not predict an iPhone. That needs its own run of each route, and the lab app does not have this model.
 
 ## Run
 
@@ -149,6 +211,7 @@ python check.py "$OUT/bin/coreml-state" "$DATA" "$OUT/shift-800" "$PCM" ane
 
 - `compare` gives Core ML and the CPU engine the same input to the first block. Each keeps its own history. It reports the error by position in the utterance, so an error that grows with history is visible. It then repeats the first utterance after a longer one. A different result means that old rows leaked, and gives exit code 3. `groupPredictMs` compares one block with 24, but the CPU engine runs between the predictions. Use `run` for performance.
 - `run` prints the report of the main experiment. `coreML.predictions` must equal `coreML.groups`. `state` describes the loaded model. Its `allowedUnits` is read back from Core ML, and the tool stops if it differs from the route. `coreMLStates` has the number of new states and the time to create them, which `groupPredictMs` does not include.
+- `run` also has `groupRunMs` and the CPU time of the calling thread, for every cache. `state.cache` names the loaded kind.
 - In `plan`, `operationsWithoutDevice` lists operations without a device. The names of routes and the meaning of the numbers are in [the main README](../README.md#what-the-numbers-mean).
 
 ## Known risks

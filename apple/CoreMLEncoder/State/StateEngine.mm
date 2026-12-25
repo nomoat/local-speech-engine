@@ -26,15 +26,25 @@ struct Encoder final : asr::EncoderGroup {
 
 NSDictionary* describe(const StateInfo& info) {
     if (!info.loaded) return @{};
-    return @{
+    const bool append = info.layout.cache == "append";
+    NSMutableDictionary* result = [@{
         @"blocks" : @(info.blocks),
         @"historyRows" : @(info.rows),
         @"longestUtteranceSeconds" : @(info.rows / 25.), // With the padding at the end.
-        @"stateBytes" : @(int64_t(info.blocks) * 8 * (110 + 128) * info.rows * 2),
+        // The values of the history. With append they are not Core ML state.
+        @"stateBytes" : @(append ? 0 : int64_t(info.blocks) * 8 * (110 + 128) * info.rows * 2),
+        @"cache" : @(info.layout.cache.c_str()),
         @"reset" : info.reset == CoreMLState::Reset::masked ? @"masked" : @"fresh",
         @"predictionsPerGroup" : @1,
         @"allowedUnits" : @(info.allowedUnits.c_str())
-    };
+    } mutableCopy];
+    if (append) {
+        // Memory of this process, with the padding of each row.
+        result[@"appHistoryBytes"] = @(info.layout.appHistoryBytes);
+        result[@"historyBytesPerRow"] = @(info.layout.historyBytesPerRow);
+        result[@"newRowsBytesPerRow"] = @(info.layout.newRowsBytesPerRow);
+    }
+    return result;
 }
 
 void requireUnits(const CoreMLState& state, const std::string& route) {
@@ -52,7 +62,7 @@ StateEngine stateEngine(const std::string& compiled, const std::string& route, C
         requireUnits(*loaded, route);
         if (rows && loaded->rows() != rows)
             throw std::runtime_error("the model keeps " + std::to_string(loaded->rows()) + " rows, not " + std::to_string(rows));
-        *info = {true, loaded->blocks(), loaded->rows(), reset, loaded->allowedUnits()};
+        *info = {true, loaded->blocks(), loaded->rows(), reset, loaded->allowedUnits(), loaded->layout()};
         *state = loaded;
         return loaded;
     };

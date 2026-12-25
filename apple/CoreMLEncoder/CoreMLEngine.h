@@ -18,6 +18,17 @@ struct CoreMLEngine {
         double stateMs = 0;
         // For each group, the time inside its predictions.
         std::vector<float> groupMs;
+        // For each group, what the encoder did for it on the calling thread:
+        // conversions, predictions and copies. Not a new state or clearing the
+        // history at the start of an utterance, which stateMs and clearMs have.
+        // Empty if an encoder does not measure it.
+        std::vector<float> runMs;
+        // CPU time of the calling thread, inside the predictions and in the
+        // conversions around them. Work on other threads is not in it.
+        double predictCallerCPUMs = 0, convertCallerCPUMs = 0;
+        // For a history that the app owns: adding the new rows, and clearing it.
+        double appendMs = 0, appendCallerCPUMs = 0, clearMs = 0;
+        uint64_t clears = 0;
     };
     virtual ~CoreMLEngine() = default;
     // One entry for each model. The first load on a device can include work by
