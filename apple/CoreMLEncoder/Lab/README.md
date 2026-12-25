@@ -21,7 +21,7 @@ There are two builds, which are two separate apps:
 | Complete recording | Same as `73a8295` | Mac, single prediction: every update and the final text, for both routes |
 | Screens of version 0.1 | 13 of 13 | Simulator, single prediction |
 | New screens and interruption notices | 4 of 4 | Simulator, single prediction |
-| Slow loads and a process that ends in each stage | 7 of 7 | Simulator, a private copy with added delays |
+| Slow loads and process stops in six stages and after a completed save | 7 of 7 | Simulator, a private copy with added delays |
 | First screen and **Prepare ANE Model** | 1 of 1 | Simulator, 25 segments |
 
 - **Not covered:** a real slow load, a long suspension by the system, a full disk, a small phone, and VoiceOver by ear. A simulator has no Neural Engine.
