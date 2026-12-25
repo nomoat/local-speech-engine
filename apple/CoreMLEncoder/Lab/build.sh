@@ -48,7 +48,7 @@ with open(path, "xb") as file:
     plistlib.dump({
         "CFBundleIdentifier": bundle,
         "CFBundleName": "CoreMLLab",
-        "CFBundleDisplayName": "ASR Comparison",
+        "CFBundleDisplayName": "ANE Speech",
         "CFBundleExecutable": "CoreMLLab",
         "CFBundlePackageType": "APPL",
         "CFBundleInfoDictionaryVersion": "6.0",

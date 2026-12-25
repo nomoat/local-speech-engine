@@ -124,7 +124,8 @@ NSDictionary* environment() {
     }
     const auto audio = size(@"input.pcm");
     if (!audio || audio % 2 || audio > kMaxAudioBytes) [result addObject:@"input.pcm"];
-    if (!size(@"encoder.supplement")) [result addObject:@"encoder.supplement"];
+    const auto supplement = size(@"encoder.supplement");
+    if (!supplement || supplement > (unsigned long long)kMaxSupplementBytes) [result addObject:@"encoder.supplement"];
     return result;
 }
 
@@ -228,6 +229,10 @@ NSDictionary* environment() {
             Digest digest;
             digest.add(pcm.data(), pcm.size() * sizeof(pcm[0]));
             require([digest.hex() isEqual:_audioSHA256], "input.pcm does not have the expected SHA-256");
+            // For both routes and before the model cache is used, so that a report
+            // never names a supplement that is not there. The cache stays. The
+            // engine checks the eight data files when it opens them.
+            verifySupplement([self inputFile:@"encoder.supplement"].fileSystemRepresentation, _supplementSHA256.UTF8String);
             if (tryOut) pcm.resize(std::min(pcm.size(), kTryOutSamples));
 
             BenchmarkOptions options;

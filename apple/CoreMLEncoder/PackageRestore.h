@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <string>
 
+constexpr int64_t kMaxSupplementBytes = 5 << 20; // pack.py has the same limit.
+
 struct RestoreReport {
     int64_t supplementBytes = 0; // The extra download.
     int64_t restoredBytes = 0;   // Written to the output.
@@ -11,6 +13,11 @@ struct RestoreReport {
     int files = 0, matrices = 0;
     double verifyMs = 0, assembleMs = 0, writeMs = 0;
 };
+
+// Checks the size and the digest of a supplement without using it. Throws the
+// reason. restorePackages does this too, so it is only for models that were
+// restored earlier.
+void verifySupplement(const std::string& supplement, const std::string& expectedSHA256);
 
 // Rebuilds the exported .mlpackage folders, byte for byte, from the eight
 // installed data files and a supplement from pack.py. Compile the result with

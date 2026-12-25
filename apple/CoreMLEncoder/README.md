@@ -2,7 +2,7 @@
 
 This runs the real 24-block streaming encoder through Core ML, to find out whether the Apple Neural Engine (ANE) suits it. It is not part of a product. The product SDK builds do not define `ASR_SEGMENT_EXPERIMENT` and contain none of this code.
 
-**Status: experiment only.** Commit `d282c18` ran on one M5 Pro Mac, and a trace showed Neural Engine activity for all 25 segments. Results for iPhone, energy and battery do not exist. The small supplement below was verified on the same Mac at `a39bcf9`. The iPhone app in [Lab](Lab/README.md) is not built or run yet.
+**Status: experiment only.** Commit `d282c18` ran on one M5 Pro Mac, and a trace showed Neural Engine activity for all 25 segments. Results for iPhone, energy and battery do not exist. The small supplement below was verified on the same Mac at `a39bcf9`. The iPhone app in [Lab](Lab/README.md) is not verified yet.
 
 ## Design
 

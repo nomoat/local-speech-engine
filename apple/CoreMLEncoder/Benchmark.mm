@@ -53,7 +53,7 @@ double processCPUMs() {
     return ms(usage.ru_utime) + ms(usage.ru_stime);
 }
 
-NSDictionary* memory() {
+NSDictionary* processMemory() {
     task_vm_info_data_t info{};
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS) return @{};

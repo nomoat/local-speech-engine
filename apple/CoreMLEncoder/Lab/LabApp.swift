@@ -230,7 +230,7 @@ final class Lab: ObservableObject {
         } else if let saveError {
             message = "Run discarded because saving failed. \(saveError.localizedDescription)"
         } else if tryOut {
-            message = "Both routes completed the trial run. Trial runs are excluded from comparisons."
+            message = "Both routes transcribed 10 seconds. Trial runs are excluded from comparisons."
         }
         run = nil
         progress = nil
@@ -263,14 +263,14 @@ struct LabView: View {
                 if let message = lab.message { Section { Text(message) } }
                 if let session = lab.session { ResultView(session: session) }
             }
-            .navigationTitle("Local ASR Comparison")
+            .navigationTitle("ANE Transcription Comparison")
             .toolbar {
                 if !lab.running {
                     Menu("More", systemImage: "ellipsis.circle") {
                         ForEach(LabRoute.all, id: \.key) { route in
                             Button("Run \(route.title) Only") { lab.measure(route) }
                         }
-                        Button("10-Second Trial Run") { lab.tryOut() }
+                        Button("Trial Run (10 Seconds per Route)") { lab.tryOut() }
                     }
                     .disabled(!lab.ready)
                 }

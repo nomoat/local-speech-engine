@@ -2,7 +2,7 @@
 
 A small app that compares the CPU engine with the Core ML encoder on one prepared recording. It is an experiment for a personal development signature, not a product. It has no microphone, network, account, sharing or background use.
 
-**Status: written, not yet built or run. There are no iPhone results.**
+**Status: not verified yet. There are no iPhone results.** The home screen name is **ANE Speech**.
 
 ## Build
 
@@ -30,10 +30,10 @@ The app only reads this folder. The system can clear `Caches` when storage is sh
 The app does nothing until someone taps **Start Comparison**. It then runs the CPU engine and Core ML with CPU and Neural Engine allowed, one after the other, in real time.
 
 - **Stop or background:** the current run ends and never counts. Finished runs stay. **Resume Comparison** runs only what is missing.
-- **More:** one route alone, or a try-out with the first 10.24 seconds. A try-out never enters a comparison.
+- **More:** one route alone, or a try-out of both routes. Each route then uses the first 10.24 seconds, plus the time to prepare. A try-out never enters a comparison.
 - **Screen:** it does not lock by itself during a run. The earlier setting returns afterwards.
 
-The first Core ML run restores and compiles the models. Later runs reuse them if the supplement, the system version and every compiled file are unchanged. Otherwise the app deletes its own cache, `Library/Caches/CoreMLLab`, and prepares them again. This needs about 390 MiB free for a short time, and 195 MiB afterwards.
+The first Core ML run restores and compiles the models. Later runs reuse them if the supplement, the system version and every compiled file are unchanged. Every run first checks the digests of `input.pcm` and `encoder.supplement`, and the engine checks the eight data files, also when the models are cached. Damaged input ends the run and leaves a valid cache alone. If the models themselves do not match, the app deletes its own cache, `Library/Caches/CoreMLLab`, and prepares them again. This needs about 390 MiB free for a short time, and 195 MiB afterwards.
 
 ## Results
 

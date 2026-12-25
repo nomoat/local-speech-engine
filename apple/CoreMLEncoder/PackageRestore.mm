@@ -22,7 +22,6 @@ using Clock = std::chrono::steady_clock;
 
 constexpr char kMagic[] = "ASRSEGS1";
 constexpr size_t kPrefix = 12; // Magic and header length.
-constexpr int64_t kMaxSupplement = 5 << 20;
 constexpr int64_t kMaxWeights = 16 << 20;
 constexpr int64_t kMaxOther = 1 << 20;
 constexpr int64_t kMaxSide = 4096; // Inputs or outputs of one matrix.
@@ -151,16 +150,19 @@ struct Supplement {
     int matrices = 0;
 };
 
+Bytes readTrusted(const std::string& path, const std::string& expected) {
+    const File file(path);
+    require(file.size > int64_t(kPrefix) && file.size <= kMaxSupplementBytes, "the supplement has an invalid size");
+    Bytes content(size_t(file.size));
+    file.read(content.data(), content.size(), 0);
+    require(digest(content) == expected, "the supplement does not have the expected SHA-256");
+    return content;
+}
+
 Supplement readSupplement(const std::string& path, const std::string& expected) {
     Supplement result;
-    {
-        const File file(path);
-        require(file.size > int64_t(kPrefix) && file.size <= kMaxSupplement, "the supplement has an invalid size");
-        result.content.resize(size_t(file.size));
-        file.read(result.content.data(), result.content.size(), 0);
-    }
+    result.content = readTrusted(path, expected);
     const auto& content = result.content;
-    require(digest(content) == expected, "the supplement does not have the expected SHA-256");
     require(memcmp(content.data(), kMagic, 8) == 0, "unsupported supplement format");
     const size_t length = size_t(content[8]) | size_t(content[9]) << 8 | size_t(content[10]) << 16 | size_t(content[11]) << 24;
     require(length <= content.size() - kPrefix, "damaged supplement: header length");
@@ -264,6 +266,8 @@ void copyMatrix(const MatrixSource& m, const File& shard, Bytes& tile, uint8_t* 
 }
 
 } // namespace
+
+void verifySupplement(const std::string& path, const std::string& expected) { readTrusted(path, expected); }
 
 RestoreReport restorePackages(const std::string& data, const std::string& path, const std::string& expected, const std::string& output,
                               const Step& step) {
