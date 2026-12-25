@@ -1,4 +1,5 @@
 #pragma once
+#include "CoreMLEngine.h"
 #include "Step.h"
 #include "streaming.h"
 
@@ -8,19 +9,8 @@
 // The 25 encoder segments as Core ML models. Public API only. Needs macOS 15
 // or iOS 18. A prediction that fails or returns a value that is not finite
 // throws. Nothing here falls back to the CPU engine.
-enum class Units { cpuOnly, cpuAndNeuralEngine, all, cpuAndGPU };
-
-class CoreMLSegments final : public asr::EncoderSegments {
+class CoreMLSegments final : public asr::EncoderSegments, public CoreMLEngine {
 public:
-    struct Stats {
-        uint64_t groups = 0, predictions = 0;
-        // Outputs that Core ML returned in its own memory, which then cost a copy.
-        uint64_t missedBackings = 0;
-        double predictMs = 0, convertMs = 0;
-        // For each group, the time inside its 25 predictions.
-        std::vector<float> groupMs;
-    };
-
     // Loads compiled models. The manifest must name these source files, given as
     // "name:sha256". Throws with the reason.
     CoreMLSegments(const std::string& compiledFolder, Units units, const std::vector<std::string>& sources,
@@ -31,12 +21,11 @@ public:
     void run(int segment, const asr::Matrix* attention, asr::Matrix* qkv) override;
     void end(asr::Matrix& x) override;
 
-    // One entry for each model. The first load on a device can include work by
-    // the system to specialize it.
-    const std::vector<double>& loadMs() const;
-    const std::string& settings() const; // From the manifest.
-    const std::string& lastError() const;
-    Stats takeStats(); // Returns the counters and clears them.
+    const std::vector<double>& loadMs() const override;
+    const std::string& settings() const override;
+    const std::string& lastError() const override;
+    Stats takeStats() override;
+    uint64_t predictionsPerGroup() const override { return kCount; }
 
 private:
     struct Impl;

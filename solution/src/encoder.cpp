@@ -208,7 +208,37 @@ void transformSegments(const Model& m, Matrix& x, AcousticState& state) {
 }
 #endif
 
+#ifdef ASR_STATE_EXPERIMENT
+class NativeBlocks final : public EncoderGroup {
+    const Model& model;
+    const int first, last;
+    std::array<std::unique_ptr<float[]>, 24> history;
+
+public:
+    NativeBlocks(const Model& m, int from, int to) : model(m), first(from), last(to) {
+        if (from < 0 || from > to || to > int(history.size())) throw std::runtime_error("invalid encoder blocks");
+        for (int i = from; i < to; ++i) history[i].reset(new float[size_t(AcousticState::kRows) * 2 * kHidden]);
+    }
+    void run(Matrix& x, int previous) override {
+        for (int i = first; i < last; ++i) {
+            const auto& b = model.encoder[i];
+            feedForward(x, b.beforeFF, b.up, b.down);
+            attend(x, b, model.rotary, history[i].get(), previous);
+            finishBlock(x, b);
+        }
+        if (last == int(history.size()))
+            for (int i = 0; i < x.rows; ++i) model.encoderNorm.apply(x[i], x[i]);
+    }
+};
+#endif
+
 Matrix transform(const Model& m, Matrix x, AcousticState* state) {
+#ifdef ASR_STATE_EXPERIMENT
+    if (state && state->group) {
+        if (x.rows != 4) throw std::runtime_error("the encoder needs one 160 ms group");
+        state->group->run(x, state->rows - x.rows);
+    } else
+#endif
 #ifdef ASR_SEGMENT_EXPERIMENT
     if (state && state->segments) {
         if (x.rows != 4) throw std::runtime_error("segments need one 160 ms group");
@@ -230,6 +260,12 @@ std::unique_ptr<EncoderSegments> nativeSegments(const Model& model) {
 }
 #endif
 
+#ifdef ASR_STATE_EXPERIMENT
+std::unique_ptr<EncoderGroup> nativeBlocks(const Model& model, int first, int last) {
+    return std::make_unique<NativeBlocks>(model, first, last);
+}
+#endif
+
 Matrix encode(const Model& m, const Matrix& input) {
     return transform(m, frontend(m, input), nullptr);
 }
@@ -238,6 +274,9 @@ Matrix encodeNext(const Model& m, AcousticState& state, const Matrix& frames) {
     if (frames.rows <= 0 || frames.rows % 16 || frames.cols != kBands ||
         state.rows + frames.rows / 4 > AcousticState::kRows)
         throw std::runtime_error("invalid encoder stream length");
+#ifdef ASR_STATE_EXPERIMENT
+    if (!state.group) // A group keeps its own history.
+#endif
     for (auto& layer : state.history) {
         if (!layer) layer.reset(new float[size_t(AcousticState::kRows) * 2 * kHidden]);
     }

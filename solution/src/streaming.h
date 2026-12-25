@@ -24,6 +24,22 @@ struct EncoderSegments {
 std::unique_ptr<EncoderSegments> nativeSegments(const Model& model);
 #endif
 
+#ifdef ASR_STATE_EXPERIMENT
+// Runs whole encoder blocks, with their attention history, somewhere else. A
+// separate macro keeps it out of products and out of the segment experiment.
+// x has the four rows of one group and is replaced. previous is the number of
+// earlier rows in this utterance: zero starts a new one, and nothing from the
+// last one may be visible. Report a failure by throwing.
+struct EncoderGroup {
+    virtual ~EncoderGroup() = default;
+    virtual void run(Matrix& x, int previous) = 0;
+};
+
+// Blocks first to last - 1 on the CPU engine, with their own history. The last
+// normalization belongs to block 23.
+std::unique_ptr<EncoderGroup> nativeBlocks(const Model& model, int first, int last);
+#endif
+
 // The acoustic transformer sees the current four rows and all earlier
 // groups. Each group covers 16 feature frames, or 160 ms of new audio.
 struct AcousticState {
@@ -36,6 +52,9 @@ struct AcousticState {
     std::array<float, 4 * kBands> left{};
 #ifdef ASR_SEGMENT_EXPERIMENT
     EncoderSegments* segments = nullptr;
+#endif
+#ifdef ASR_STATE_EXPERIMENT
+    EncoderGroup* group = nullptr;
 #endif
     void reset() {
         rows = 0;
@@ -56,6 +75,9 @@ public:
 #ifdef ASR_SEGMENT_EXPERIMENT
     // Call between utterances. The segments must outlive the stream.
     void use(EncoderSegments* segments);
+#endif
+#ifdef ASR_STATE_EXPERIMENT
+    void use(EncoderGroup* group); // The same rules.
 #endif
     ~Stream();
     const std::string& push(Samples samples);

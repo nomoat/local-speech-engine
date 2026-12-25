@@ -243,6 +243,9 @@ Stream::~Stream() = default;
 #ifdef ASR_SEGMENT_EXPERIMENT
 void Stream::use(EncoderSegments* segments) { impl->acoustic.segments = segments; }
 #endif
+#ifdef ASR_STATE_EXPERIMENT
+void Stream::use(EncoderGroup* group) { impl->acoustic.group = group; }
+#endif
 
 const std::string& Stream::push(Samples input) {
     auto& s = *impl;

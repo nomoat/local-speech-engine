@@ -66,6 +66,9 @@ struct LSTRecognizer {
 #ifdef ASR_SEGMENT_EXPERIMENT
     std::shared_ptr<asr::EncoderSegments> segments;
 #endif
+#ifdef ASR_STATE_EXPERIMENT
+    std::shared_ptr<asr::EncoderGroup> group;
+#endif
     std::string delta;
     size_t seen = 0, emitted = 0;
     explicit LSTRecognizer(std::shared_ptr<const Data> d) : data(std::move(d)), stream(data->speech) {}
@@ -98,6 +101,16 @@ LSTRecognizer* openSegmentRecognizer(const LSTModel* model, std::shared_ptr<asr:
     ctx->stream.use(ctx->segments.get());
     return ctx;
 }
+
+#ifdef ASR_STATE_EXPERIMENT
+LSTRecognizer* openGroupRecognizer(const LSTModel* model, std::shared_ptr<asr::EncoderGroup> group) {
+    auto* ctx = lst_recognizer_open(model);
+    if (!ctx) return nullptr;
+    ctx->group = std::move(group);
+    ctx->stream.use(ctx->group.get());
+    return ctx;
+}
+#endif
 #endif
 
 LSTModel* lst_model_open(const char* directory, LSTStatus* status, int* file) {

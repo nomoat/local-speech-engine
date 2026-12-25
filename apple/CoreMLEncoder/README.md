@@ -129,6 +129,6 @@ Report ANE use only if a trace shows it for these models.
 
 ## Next steps, depending on the results
 
-- **Predictions run on the ANE but 25 round trips cost too much:** move attention and its history into the model with Core ML state. That needs fixed history sizes and masks, and gives one prediction per group.
+- **Predictions run on the ANE but 25 round trips cost too much:** move attention and its history into the model with Core ML state. That needs fixed history sizes and masks, and gives one prediction per group. [State](State/README.md) has code for this experiment. It has no results yet.
 - **The plan prefers the CPU:** use the listed operations to choose another variant.
 - **Text is worse than the CPU engine:** use `compare` to find the segment and variant that adds the error.

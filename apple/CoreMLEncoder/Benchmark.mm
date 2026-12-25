@@ -208,7 +208,7 @@ struct MemorySamples {
 
 struct Run {
     LSTRecognizer* recognizer;
-    CoreMLSegments* coreML; // Null for the CPU engine.
+    CoreMLEngine* coreML; // Null for the CPU engine.
     const LSTModel* model;
     const Step& step;
 
@@ -304,6 +304,7 @@ struct Run {
         if (realtime) result[@"worstLagMs"] = @(worstLag);
         if (coreML) {
             const auto stats = coreML->takeStats();
+            if (stats.states) result[@"coreMLStates"] = @{@"created" : @(stats.states), @"wallMs" : @(stats.stateMs)};
             result[@"coreML"] = @{
                 @"groups" : @(stats.groups),
                 @"predictions" : @(stats.predictions),
@@ -337,11 +338,11 @@ NSDictionary* runBenchmark(const BenchmarkOptions& options, const Samples& pcm) 
         const auto opening = Clock::now();
         auto model = openModel(options.data);
         report[@"openMs"] = @(ms(Clock::now() - opening));
-        std::shared_ptr<CoreMLSegments> coreML;
+        std::shared_ptr<CoreMLEngine> coreML;
         RecognizerHandle recognizer(nullptr, lst_recognizer_close);
-        if (route == "native") {
+        if (!options.custom.load && route == "native") {
             recognizer.reset(lst_recognizer_open(model.get()));
-        } else if (route == "segments") {
+        } else if (!options.custom.load && route == "segments") {
             recognizer.reset(openSegmentRecognizer(model.get(), asr::nativeSegments(segmentModel(model.get()))));
         } else {
             enter("load");
@@ -350,10 +351,12 @@ NSDictionary* runBenchmark(const BenchmarkOptions& options, const Samples& pcm) 
             const Step loading = [&](const char*, double fraction) {
                 if (options.step) options.step("load", fraction);
             };
-            coreML = std::make_shared<CoreMLSegments>(options.compiled, parseUnits(route), dataSources(), loading);
+            std::shared_ptr<CoreMLSegments> segments;
+            if (options.custom.load) coreML = options.custom.load(model.get(), loading);
+            else coreML = segments = std::make_shared<CoreMLSegments>(options.compiled, parseUnits(route), dataSources(), loading);
             report[@"load"] = @{@"wallMs" : @(ms(Clock::now() - start)), @"processCPUMs" : @(processCPUMs() - cpu), @"eachMs" : numbers(coreML->loadMs())};
             report[@"settings"] = string(coreML->settings());
-            recognizer.reset(openSegmentRecognizer(model.get(), coreML));
+            recognizer.reset(segments ? openSegmentRecognizer(model.get(), segments) : options.custom.open(model.get()));
         }
         require(bool(recognizer), "cannot open the recognizer");
         report[@"memoryAfterLoad"] = processMemory();
@@ -370,7 +373,7 @@ NSDictionary* runBenchmark(const BenchmarkOptions& options, const Samples& pcm) 
         NSMutableDictionary* warm = [@{@"wallMs" : @(ms(Clock::now() - start)), @"processCPUMs" : @(processCPUMs() - cpu)} mutableCopy];
         if (coreML) {
             const auto stats = coreML->takeStats();
-            require(stats.groups > 0 && stats.predictions == stats.groups * asr::EncoderSegments::kCount, "Core ML was not used");
+            require(stats.groups > 0 && stats.predictions == stats.groups * coreML->predictionsPerGroup(), "Core ML was not used");
             warm[@"firstGroupPredictMs"] = @(stats.groupMs.front());
             warm[@"groupPredictMs"] = summary(stats.groupMs);
         }
@@ -382,7 +385,7 @@ NSDictionary* runBenchmark(const BenchmarkOptions& options, const Samples& pcm) 
             if (coreML) {
                 const auto groups = [result[@"coreML"][@"groups"] unsignedLongLongValue];
                 require([result[@"finals"] count] == 0 || groups > 0, "Core ML was not used");
-                require([result[@"coreML"][@"predictions"] unsignedLongLongValue] == groups * asr::EncoderSegments::kCount, "missing predictions");
+                require([result[@"coreML"][@"predictions"] unsignedLongLongValue] == groups * coreML->predictionsPerGroup(), "missing predictions");
             }
             [results addObject:result];
         }

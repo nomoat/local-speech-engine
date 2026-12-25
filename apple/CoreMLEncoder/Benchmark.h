@@ -4,6 +4,7 @@
 
 #import <Foundation/Foundation.h>
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -14,6 +15,13 @@
 using Samples = std::vector<int16_t>;
 using ModelHandle = std::unique_ptr<LSTModel, decltype(&lst_model_close)>;
 using RecognizerHandle = std::unique_ptr<LSTRecognizer, decltype(&lst_recognizer_close)>;
+
+// Another Core ML encoder to measure. load runs in the timed "load" phase, and
+// open then makes a recognizer that uses it.
+struct CustomEngine {
+    std::function<std::shared_ptr<CoreMLEngine>(const LSTModel*, const Step&)> load;
+    std::function<LSTRecognizer*(const LSTModel*)> open;
+};
 
 struct BenchmarkOptions {
     std::string data;
@@ -28,6 +36,8 @@ struct BenchmarkOptions {
     // of audio, so it must be fast. A throw ends the run, which then reports
     // complete = false.
     Step step;
+    // If set, replaces the engine of the route, which is then only a name.
+    CustomEngine custom{};
 };
 
 // Runs one route and always returns a report. Only a report with complete =
