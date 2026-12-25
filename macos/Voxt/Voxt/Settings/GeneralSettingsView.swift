@@ -25,6 +25,8 @@ struct GeneralSettingsView: View {
     @State private var accessibility = AXIsProcessTrusted()
     @State private var requestedAccess = false
 
+    private var keyTitle: String { HotkeyPreference.load().solo?.title ?? "Fn" }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             GroupBox {
@@ -54,7 +56,7 @@ struct GeneralSettingsView: View {
                         if accessibility {
                             Label("Allowed", systemImage: "checkmark.circle")
                         } else {
-                            Button(requestedAccess ? "Accessibility Settings" : "Enable Fn and Text Insertion") {
+                            Button(requestedAccess ? "Accessibility Settings" : "Enable \(keyTitle) and Text Insertion") {
                                 if requestedAccess {
                                     openPrivacy("Accessibility")
                                 } else {
@@ -65,26 +67,26 @@ struct GeneralSettingsView: View {
                             }
                         }
                     }
-                    if HotkeyPreference.load().fnOnly {
+                    if HotkeyPreference.load().solo != nil {
                         HStack {
-                            Text("Fn Shortcut").foregroundStyle(.secondary)
+                            Text("\(keyTitle) Shortcut").foregroundStyle(.secondary)
                             Spacer()
                             if !accessibility {
                                 Text("Waiting for access").foregroundStyle(.secondary)
-                            } else if !manager.fnConnected {
-                                Button("Reconnect Fn") { manager.register() }
-                            } else if let time = manager.lastFnTrigger {
-                                Text("Fn pressed · \(time.formatted(date: .omitted, time: .standard))")
+                            } else if !manager.tapConnected {
+                                Button("Reconnect \(keyTitle)") { manager.register() }
+                            } else if let time = manager.lastSoloTrigger {
+                                Text("\(keyTitle) pressed · \(time.formatted(date: .omitted, time: .standard))")
                             } else {
                                 Label("Connected", systemImage: "checkmark.circle")
                             }
                         }
                     }
                     if !accessibility {
-                        Text("Fn and text insertion need Accessibility access. If access is on but Voxt is still waiting, remove the old entry and add Voxt Local from your Applications folder again.")
+                        Text("\(keyTitle) and text insertion need Accessibility access. If access is on but Voxt is still waiting, remove the old entry and add Voxt Local from your Applications folder again.")
                             .font(.caption).foregroundStyle(.secondary)
-                    } else if secureInput && HotkeyPreference.load().fnOnly {
-                        Label("Secure keyboard input may block Fn. Leave the password field and try a regular text field.", systemImage: "lock")
+                    } else if secureInput && HotkeyPreference.load().solo != nil {
+                        Label("Secure keyboard input may block \(keyTitle). Leave the password field and try a regular text field.", systemImage: "lock")
                             .font(.caption).foregroundStyle(.orange)
                     } else {
                         Text("Start dictation with your shortcut or the menu bar. Voxt records only during dictation.")

@@ -56,7 +56,9 @@ struct VoxtApp: App {
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum Phase { case idle, authorizing, recording, finishing }
-    private var phase = Phase.idle
+    private var phase = Phase.idle {
+        didSet { hotkeyManager.watchSessionKeys(phase == .recording) }
+    }
     private let timing = Logger(subsystem: "com.nomoat.VoxtLocal", category: "latency")
     private var beganAt: TimeInterval = 0
     private func milliseconds(since time: TimeInterval) -> Int {
@@ -151,7 +153,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return false
     }
 
-    @objc private func refreshFn() { hotkeyManager.refreshFnConnection() }
+    @objc private func refreshFn() { hotkeyManager.refreshTap() }
 
     func applicationDidBecomeActive(_ notification: Notification) { refreshFn() }
 
@@ -166,9 +168,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, HotkeyPreference.loadTriggerMode() == .longPress else { return }
             self.stop(interrupted: false)
         }
+        hotkeyManager.onConfirm = { [weak self] in self?.stop(interrupted: false) }
+        hotkeyManager.onCancel = { [weak self] in self?.cancel() }
         hotkeyManager.register()
         if !hotkeyManager.registered {
-            notice(HotkeyPreference.load().fnOnly ? "Enable Fn and text insertion in Settings" : "Choose another shortcut in Settings")
+            notice(HotkeyPreference.load().solo.map { "Enable \($0.title) and text insertion in Settings" }
+                   ?? "Choose another shortcut in Settings")
         }
     }
 
@@ -188,12 +193,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .authorizing: title = "Waiting for Microphone Access"
         case .finishing: title = "Saving Dictation…"
         }
-        hotkeyManager.refreshFnConnection()
-        let keyTitle = hotkeyManager.registered ? shortcut : (HotkeyPreference.load().fnOnly ? "Fn disconnected" : "Shortcut unavailable")
+        hotkeyManager.refreshTap()
+        let solo = HotkeyPreference.load().solo
+        let keyTitle = hotkeyManager.registered ? shortcut : (solo.map { "\($0.title) disconnected" } ?? "Shortcut unavailable")
         add("\(title)    \(keyTitle)",
             #selector(toggle), enabled: phase == .idle || phase == .recording)
         if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized || !AXIsProcessTrusted() {
-            add("Set Up Fn, Microphone, and Text Insertion…", #selector(openPermissions))
+            add("Set Up \(solo?.title ?? "Fn"), Microphone, and Text Insertion…", #selector(openPermissions))
         }
         menu.addItem(.separator())
         add("Copy Last Transcript", #selector(copyLatest), enabled: !historyStore.entries.isEmpty)
@@ -308,7 +314,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func stop(interrupted: Bool, startFailed: Bool = false) {
+    /// Esc: type nothing more, take back what this dictation typed, and keep
+    /// the text in the history only.
+    private func cancel() {
+        guard phase == .recording else { return }
+        destination?.retract()
+        destination = nil
+        stop(interrupted: true, canceled: true)
+    }
+
+    private func stop(interrupted: Bool, startFailed: Bool = false, canceled: Bool = false) {
         if phase == .authorizing {
             requestID = nil
             destination = nil
@@ -349,9 +364,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else if !stopped && result.duration == 0 {
                 self.notice("Microphone connection canceled")
             } else if result.text.isEmpty {
-                self.notice(stopped ? "Recording stopped. No speech detected." : "No speech detected")
+                self.notice(canceled ? "Canceled" : stopped ? "Recording stopped. No speech detected." : "No speech detected")
             } else if stopped {
-                self.notice("Interrupted. Transcript saved in History.", success: true)
+                self.notice(canceled ? "Canceled. Transcript saved in History." : "Interrupted. Transcript saved in History.",
+                            success: true)
             } else {
                 let copy = UserDefaults.standard.bool(forKey: AppPreferenceKey.autoCopyWhenNoFocusedInput)
                 let message = self.destination?.deliver(result.text, copyIfNeeded: copy) ?? "Saved in History"
@@ -426,7 +442,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showOverlay()
         let task = DispatchWorkItem { [weak self] in self?.overlayWindow.hide() }
         hideTask = task
-        DispatchQueue.main.asyncAfter(deadline: .now() + (message == "Inserted" ? 0.9 : 3.0), execute: task)
+        let brief = message == "Inserted" || message == "Pasted"
+        DispatchQueue.main.asyncAfter(deadline: .now() + (brief ? 0.9 : 3.0), execute: task)
     }
 
     @objc private func copyLatest() {

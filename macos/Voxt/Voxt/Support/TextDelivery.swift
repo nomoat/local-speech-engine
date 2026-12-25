@@ -12,6 +12,10 @@ final class TextDelivery {
 
     /// Never read or replace the user's existing text. A streaming update
     /// may only append to our last insertion, at the expected UTF-16 offset.
+    /// A cancel may take that insertion back, after it checks that the text
+    /// before the caret is exactly what this session sent.
+    /// Some applications answer success to a write and ignore it. A write
+    /// counts only when the caret moved by exactly its length.
     struct InlineInsertion {
         enum Result { case inserted, unsupported, unsafe }
         private(set) var sent = ""
@@ -22,6 +26,18 @@ final class TextDelivery {
             caret = offset
         }
 
+        static func selection(_ field: AXUIElement) -> CFRange? {
+            var object: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(field, kAXSelectedTextRangeAttribute as CFString,
+                                                &object) == .success, let object,
+                  CFGetTypeID(object) == AXValueGetTypeID() else { return nil }
+            let value = unsafeBitCast(object, to: AXValue.self)
+            var range = CFRange()
+            guard AXValueGetType(value) == .cfRange, AXValueGetValue(value, .cfRange, &range),
+                  range.location >= 0, range.length >= 0 else { return nil }
+            return range
+        }
+
         @MainActor
         mutating func append(_ text: String, to field: AXUIElement) -> Result {
             guard text.utf8.starts(with: sent.utf8), Self.offset(field) == caret else { return .unsafe }
@@ -29,9 +45,13 @@ final class TextDelivery {
             if suffix.isEmpty { return .inserted }
             switch TextDelivery.replaceSelection(field, text: suffix) {
             case .success:
-                caret += suffix.utf16.count
-                sent = text
-                return .inserted
+                let now = Self.offset(field)
+                if now == caret + suffix.utf16.count {
+                    caret += suffix.utf16.count
+                    sent = text
+                    return .inserted
+                }
+                return now == caret && sent.isEmpty ? .unsupported : .unsafe
             case .attributeUnsupported, .notImplemented:
                 return sent.isEmpty ? .unsupported : .unsafe
             default:
@@ -40,15 +60,31 @@ final class TextDelivery {
             }
         }
 
+        @MainActor
+        mutating func retract(from field: AXUIElement) -> Bool {
+            let length = sent.utf16.count
+            guard length > 0, caret >= length, Self.offset(field) == caret else { return false }
+            func select(_ location: Int, _ length: Int) -> Bool {
+                var range = CFRange(location: location, length: length)
+                guard let value = AXValueCreate(.cfRange, &range) else { return false }
+                return AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString,
+                                                    value) == .success
+            }
+            guard select(caret - length, length) else { return false }
+            var selected: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(field, kAXSelectedTextAttribute as CFString,
+                                                &selected) == .success, selected as? String == sent else {
+                _ = select(caret, 0)
+                return false
+            }
+            guard TextDelivery.replaceSelection(field, text: "") == .success else { return false }
+            caret -= length
+            sent = ""
+            return true
+        }
+
         private static func offset(_ field: AXUIElement) -> Int? {
-            var object: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(field, kAXSelectedTextRangeAttribute as CFString,
-                                                &object) == .success, let object,
-                  CFGetTypeID(object) == AXValueGetTypeID() else { return nil }
-            let value = unsafeBitCast(object, to: AXValue.self)
-            var range = CFRange()
-            guard AXValueGetType(value) == .cfRange, AXValueGetValue(value, .cfRange, &range),
-                  range.length == 0, range.location >= 0 else { return nil }
+            guard let range = selection(field), range.length == 0 else { return nil }
             return range.location
         }
     }
@@ -65,7 +101,7 @@ final class TextDelivery {
             return
         }
         original = AXIsProcessTrusted() ? Self.focusedInput() : nil
-        if inline, let field = original, valid(field), Self.hasWritableFocusedInput(field) {
+        if inline, let field = original, valid(field), !Self.isWeb(field), Self.isTextInput(field) {
             var settable = DarwinBoolean(false)
             if AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &settable) == .success,
                settable.boolValue {
@@ -94,6 +130,12 @@ final class TextDelivery {
         }
     }
 
+    func retract() {
+        guard !moved, let original, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let field = Self.focusedInput(), CFEqual(original, field), valid(field) else { return }
+        _ = insertion?.retract(from: field)
+    }
+
     static func copy(_ text: String) -> Bool {
         let pasteboard = NSPasteboard.general
         pasteboard.prepareForNewContents(with: .currentHostOnly)
@@ -119,28 +161,44 @@ final class TextDelivery {
         }
         guard let pid, pid != getpid(),
               NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return saved }
-        guard AXIsProcessTrusted(), let original else { return manual() }
-        guard let field = Self.focusedInput(), CFEqual(original, field) else { return saved }
+        // Nothing was typed yet. The text goes to the input that has the
+        // focus now, in the application where the dictation started.
+        guard AXIsProcessTrusted(), let field = Self.focusedInput(timeout: 0.35) else { return manual() }
         guard valid(field) else { return saved }
-
-        switch Self.replaceSelection(field, text: text) {
-        case .success: return "Inserted"
-        case .cannotComplete: return saved // Never retry a possibly completed insertion.
-        default: break
+        if !Self.isWeb(field) {
+            switch Self.write(text, to: field) {
+            case .inserted: return "Inserted"
+            case .unknown: return saved // Never retry a possibly completed insertion.
+            case .ignored: break
+            }
         }
-        guard Self.hasWritableFocusedInput(field) else { return manual() }
-        // Some editors only support Paste. Target the original process and
-        // never read the old clipboard or synthesize a Return key.
+        guard Self.acceptsPaste(field) else { return manual() }
+        // Target the original process. Never read the old clipboard or
+        // synthesize a Return key.
         guard let source = CGEventSource(stateID: .hidSystemState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false),
               NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-              let current = Self.focusedInput(), CFEqual(current, original), Self.copy(text) else { return saved }
+              Self.copy(text) else { return saved }
         down.flags = .maskCommand
         up.flags = .maskCommand
         down.postToPid(pid)
         up.postToPid(pid)
-        return "Sent the paste shortcut"
+        return "Pasted"
+    }
+
+    enum Write { case inserted, ignored, unknown }
+
+    /// Write at the selection, then check that the selection changed.
+    static func write(_ text: String, to field: AXUIElement) -> Write {
+        guard let before = InlineInsertion.selection(field) else { return .ignored }
+        switch replaceSelection(field, text: text) {
+        case .success:
+            guard let after = InlineInsertion.selection(field) else { return .unknown }
+            return after.location == before.location && after.length == before.length ? .ignored : .inserted
+        case .cannotComplete: return .unknown
+        default: return .ignored
+        }
     }
 
     static func replaceSelection(_ field: AXUIElement, text: String) -> AXError {
@@ -156,19 +214,39 @@ final class TextDelivery {
         return value
     }
 
-    private static func focusedInput() -> AXUIElement? {
+    private static func focusedInput(timeout: Float = 0.10) -> AXUIElement? {
         let systemWide = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(systemWide, 0.10)
+        AXUIElementSetMessagingTimeout(systemWide, timeout)
         guard let focusedObject = attribute(systemWide, kAXFocusedUIElementAttribute),
               CFGetTypeID(focusedObject) == AXUIElementGetTypeID() else { return nil }
         let focused = unsafeBitCast(focusedObject, to: AXUIElement.self)
-        AXUIElementSetMessagingTimeout(focused, 0.10)
+        AXUIElementSetMessagingTimeout(focused, timeout)
         return focused
     }
 
-    private static func hasWritableFocusedInput(_ field: AXUIElement) -> Bool {
+    static func isTextInput(_ field: AXUIElement) -> Bool {
         if let editable = attribute(field, "AXEditable") as? Bool { return editable }
         guard let role = attribute(field, kAXRoleAttribute) as? String else { return false }
         return [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, "AXSearchField"].contains(role)
+    }
+
+    /// Chrome, Safari and Electron answer success to an Accessibility write
+    /// in a page and ignore it. Text for a page always goes through Paste.
+    static func isWeb(_ field: AXUIElement) -> Bool {
+        var names: CFArray?
+        guard AXUIElementCopyAttributeNames(field, &names) == .success,
+              let list = names as? [String] else { return false }
+        return list.contains("AXDOMIdentifier") || list.contains("AXDOMClassList")
+    }
+
+    /// A page editor can put the focus on a group or a text run inside its
+    /// editable region.
+    static func acceptsPaste(_ field: AXUIElement) -> Bool {
+        if isTextInput(field) { return true }
+        guard isWeb(field) else { return false }
+        var settable = DarwinBoolean(false)
+        return attribute(field, "AXHighestEditableAncestor") != nil ||
+            AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &settable) == .success &&
+            settable.boolValue
     }
 }

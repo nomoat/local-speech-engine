@@ -75,10 +75,10 @@ struct HotkeySettingsView: View {
                     )
 
                     if listening {
-                        Text("Press a key combination or Esc to cancel.")
+                        Text("Press a key combination, Fn, or Right ⌘. Press Esc to cancel.")
                             .font(.caption).foregroundStyle(.secondary)
-                    } else if !manager.registered && currentHotkey.fnOnly {
-                        Text("Fn is disconnected. Check permissions in General.")
+                    } else if !manager.registered, let solo = currentHotkey.solo {
+                        Text("\(solo.title) is disconnected. Check permissions in General.")
                             .font(.callout).foregroundStyle(.orange)
                     } else if !manager.registered {
                         Text("That shortcut is taken. Choose another or start dictation from the menu bar.")
@@ -111,7 +111,7 @@ struct HotkeySettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Tips")
                         .font(.headline)
-                    Text("Tap Fn (Globe) to start or stop dictation. Using Fn with other keys does not start dictation. You can also choose a shortcut with Control, Option, or Command.")
+                    Text("Tap Fn (Globe) to start. Tap it again or press Return to insert the text. Esc cancels and keeps the transcript in History. Fn combinations still work normally. You can also use Right ⌘ or a shortcut with Control, Option, or Command.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

@@ -16,10 +16,36 @@ struct HotkeyPreference {
         }
     }
 
+    /// A modifier key that starts dictation when pressed alone. It sends no
+    /// key-down event, so Carbon cannot register it and cannot tell left from
+    /// right. The session event tap watches it instead.
+    struct SoloKey: Equatable {
+        let keyCode: UInt16
+        let modifiers: NSEvent.ModifierFlags
+        let title: String
+        /// Set while this physical key is down.
+        let held: CGEventFlags
+        /// Any of these makes the press part of a chord.
+        let others: CGEventFlags
+
+        static let fn = SoloKey(
+            keyCode: UInt16(kVK_Function), modifiers: [.function], title: "Fn",
+            held: .maskSecondaryFn,
+            others: [.maskCommand, .maskAlternate, .maskControl, .maskShift])
+        static let rightCommand = SoloKey(
+            keyCode: UInt16(kVK_RightCommand), modifiers: [.command], title: "Right ⌘",
+            held: CGEventFlags(rawValue: UInt64(NX_DEVICERCMDKEYMASK)),
+            others: [.maskAlternate, .maskControl, .maskShift, .maskSecondaryFn,
+                     CGEventFlags(rawValue: UInt64(NX_DEVICELCMDKEYMASK))])
+        static let all = [fn, rightCommand]
+    }
+
     struct Hotkey: Equatable {
         let keyCode: UInt16
         let modifiers: NSEvent.ModifierFlags
-        var fnOnly: Bool { keyCode == UInt16(kVK_Function) && modifiers == [.function] }
+        var solo: SoloKey? {
+            SoloKey.all.first { $0.keyCode == keyCode && $0.modifiers == modifiers }
+        }
     }
 
     static let defaultKeyCode: UInt16 = UInt16(kVK_Function)
@@ -27,7 +53,7 @@ struct HotkeyPreference {
     static let defaultTriggerMode: TriggerMode = .tap
 
     static func isSupported(_ hotkey: Hotkey) -> Bool {
-        hotkey.fnOnly || !hotkey.modifiers.intersection([.control, .command, .option]).isEmpty &&
+        hotkey.solo != nil || !hotkey.modifiers.intersection([.control, .command, .option]).isEmpty &&
             !hotkey.modifiers.contains(.function) && hotkey.keyCode < 128
     }
 
@@ -57,7 +83,7 @@ struct HotkeyPreference {
     }
 
     static func displayString(for hotkey: Hotkey) -> String {
-        if hotkey.fnOnly { return "Fn" }
+        if let solo = hotkey.solo { return solo.title }
         let symbols = modifierSymbols(for: hotkey.modifiers)
         let key = keyCodeDisplayString(hotkey.keyCode)
         return symbols + key

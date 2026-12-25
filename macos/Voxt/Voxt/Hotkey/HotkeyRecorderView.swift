@@ -33,12 +33,14 @@ struct HotkeyRecorderView: NSViewRepresentable {
 final class KeyCaptureView: NSView {
     var onKeyCaptured: ((UInt16, NSEvent.ModifierFlags) -> Void)?
     var onCancel: (() -> Void)?
-    var isRecording: Bool = false
+    var isRecording: Bool = false { didSet { pending = nil } }
+    private var pending: HotkeyPreference.SoloKey?
 
     override var acceptsFirstResponder: Bool { true }
 
     override func keyDown(with event: NSEvent) {
         guard isRecording else { return }
+        pending = nil
         if event.keyCode == UInt16(kVK_Escape) {
             onCancel?()
             return
@@ -51,9 +53,17 @@ final class KeyCaptureView: NSView {
         onKeyCaptured?(event.keyCode, mods)
     }
 
+    /// Right ⌘ followed by a key is still an ordinary combination, so take a
+    /// lone right ⌘ on its release. Fn starts no combination here. Take it on
+    /// the press, before the Globe key's companion events arrive.
     override func flagsChanged(with event: NSEvent) {
-        guard isRecording, event.keyCode == UInt16(kVK_Function),
-              event.modifierFlags.intersection(.hotkeyRelevant) == [.function] else { return }
-        onKeyCaptured?(HotkeyPreference.defaultKeyCode, HotkeyPreference.defaultModifiers)
+        guard isRecording else { return }
+        let held = event.modifierFlags.intersection(.hotkeyRelevant)
+        let released = held.isEmpty && pending?.keyCode == event.keyCode ? pending : nil
+        pending = HotkeyPreference.SoloKey.all.first { $0.keyCode == event.keyCode && $0.modifiers == held }
+        if let key = pending == .fn ? pending : released {
+            pending = nil
+            onKeyCaptured?(key.keyCode, key.modifiers)
+        }
     }
 }

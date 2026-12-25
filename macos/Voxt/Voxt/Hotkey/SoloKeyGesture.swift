@@ -1,26 +1,28 @@
 import AppKit
 import Carbon
 
-/// Fn is a modifier. Commit a tap on release so Fn+Delete, Fn+arrows,
-/// the function row and other chords can keep their normal behavior.
-struct FnGesture {
+/// A modifier pressed alone. Commit a tap on release so Fn+Delete, ⌘C,
+/// ⌘-click, the function row and other chords can keep their normal behavior.
+struct SoloKeyGesture {
     enum Action: Equatable { case none, armHold, toggle, start, stop }
+    let key: HotkeyPreference.SoloKey
     private(set) var down = false
     private var eligible = false
     private var holding = false
     private var mode: HotkeyPreference.TriggerMode = .tap
-    private static let others: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
     private static let globe: UInt16 = 179 // Supplemental event on Apple Globe keyboards.
 
-    mutating func flagsChanged(key: UInt16, flags: CGEventFlags,
+    init(_ key: HotkeyPreference.SoloKey = .fn) { self.key = key }
+
+    mutating func flagsChanged(key code: UInt16, flags: CGEventFlags,
                                trigger: HotkeyPreference.TriggerMode) -> Action {
-        if key == Self.globe { return .none }
-        guard key == UInt16(kVK_Function) else {
+        if code == Self.globe { return .none }
+        guard code == key.keyCode else {
             if down { eligible = false }
             return .none
         }
-        let plain = flags.intersection(Self.others).isEmpty
-        if flags.contains(.maskSecondaryFn) {
+        let plain = flags.intersection(key.others).isEmpty
+        if flags.contains(key.held) {
             guard !down else { return .none }
             down = true
             eligible = plain
@@ -28,13 +30,14 @@ struct FnGesture {
             return eligible && mode == .longPress ? .armHold : .none
         }
         guard down else { return .none }
-        defer { self = Self() }
+        defer { self = Self(key) }
         if holding { return .stop }
         return plain && eligible && mode == .tap ? .toggle : .none
     }
 
+    /// Another key or a mouse button went down while the modifier was held.
     mutating func otherKey(_ code: UInt16?) {
-        guard down, code != Self.globe, code != UInt16(kVK_Function) else { return }
+        guard down, code != Self.globe, code != key.keyCode else { return }
         eligible = false
     }
 
@@ -45,7 +48,7 @@ struct FnGesture {
     }
 
     mutating func cancel() -> Action {
-        defer { self = Self() }
+        defer { self = Self(key) }
         return holding ? .stop : .none
     }
 }
