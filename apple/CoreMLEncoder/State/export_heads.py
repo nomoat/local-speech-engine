@@ -22,6 +22,9 @@ for each group. "channels" computes the transposed scores instead.
 """
 import argparse
 from pathlib import Path
+import sys
+
+sys.dont_write_bytecode = True
 
 from export_state import BLOCKS, HEAD, HEADS, PAIRS, StateGraph, write
 from export import HIDDEN, ROWS, Layout, new_output
