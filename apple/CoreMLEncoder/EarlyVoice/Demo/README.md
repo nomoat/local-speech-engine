@@ -1,6 +1,6 @@
 # iPhone test app
 
-One screen that plays a fixed recording at its real speed through the CPU engine, while Core ML is prepared. It shows if text arrives before the preparation ends, which utterance is the first with Core ML, at which stage the preparation is, and how long a return to the CPU engine takes.
+**Local ASR Lab** has one screen that plays a fixed recording at its real speed through the CPU engine, while Core ML is prepared. It shows if text arrives before the preparation ends, which utterance is the first with Core ML, at which stage the preparation is, and how long a return to the CPU engine takes.
 
 **Status: written, not built or run yet.** The library and the Swift adapter were tested on a Mac at `915b8cf`. That says nothing about the time of the first load, the memory, or the behavior in the background on an iPhone. Only a run on an iPhone can show these.
 
@@ -30,7 +30,8 @@ Copy the same files as for the lab app into `Library/Caches/BenchWeights` of thi
 3. **Run on CPU Only** never prepares Core ML.
 
 - **Each run prepares the model again** and releases it at the end. The first run is the interesting one: later ones can be faster, because the system keeps its own preparation.
-- **The run ends with the recording,** also if the model is not ready by then. The system call cannot be interrupted. It can go on in the process, and until it returns, a new run says so and uses the CPU engine. Leave the app open and try again later.
+- **The run ends with the recording,** also if the model is not ready by then. The system call cannot be interrupted. It can go on in the process.
+- **The first screen returns without waiting for the model.** The record is saved and the recognizer is released before that. While the last model still loads or is released, a new run says so and uses the CPU engine. This can also happen for a moment after a normal run. Nothing tries again by itself: tap **Allow Core ML Again** later in that run, or start another one.
 - **In the background** the run stops. It never goes on by itself. After a memory warning, Core ML is given up for this run until **Allow Core ML Again**.
 
 ## Records

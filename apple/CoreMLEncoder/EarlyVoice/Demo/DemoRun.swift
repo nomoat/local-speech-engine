@@ -305,9 +305,8 @@ final class DemoRun: @unchecked Sendable {
         }
         let last = end(failure)
         let saved = (try? store.end(last)) != nil
-        // Normally the model is gone soon. A load that the system does not end can
-        // stay, and the next run then goes on without it.
-        for _ in 0..<20 where voice?.status["threadAlive"] as? Bool == true { try? await Task.sleep(for: .milliseconds(100)) }
+        // Does not wait for the thread of the model. While it still loads or releases
+        // one, the library refuses another, and the next run says so and uses the CPU.
         return Result(record: last, voice: voice, saved: saved)
     }
 

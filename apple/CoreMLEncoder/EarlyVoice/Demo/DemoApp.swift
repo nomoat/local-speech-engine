@@ -279,7 +279,7 @@ struct RecordView: View {
         switch record.off {
         case .user: return "You switched to CPU."
         case .memory: return "Low memory. The CPU took over from Core ML."
-        case .busy: return "A previous model is still loading. Using CPU for now. Try again later."
+        case .busy: return "The previous model is still loading or closing. Using CPU for now. Try again later."
         case .unavailable: return "Setup could not start. Using CPU for now."
         case nil: break
         }

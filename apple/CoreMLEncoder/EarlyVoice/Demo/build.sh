@@ -83,7 +83,7 @@ with open(app / "Info.plist", "xb") as file:
     plistlib.dump({
         "CFBundleIdentifier": bundle,
         "CFBundleName": "EarlyVoiceDemo",
-        "CFBundleDisplayName": "ASR Handoff",
+        "CFBundleDisplayName": "Local ASR Lab",
         "CFBundleExecutable": "EarlyVoiceDemo",
         "CFBundlePackageType": "APPL",
         "CFBundleInfoDictionaryVersion": "6.0",
