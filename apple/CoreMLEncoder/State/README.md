@@ -22,7 +22,7 @@ One recording of 61.5 s in real time. All Core ML routes used the same 800-row m
 - **Neural Engine:** `ane` permits it but does not prove it. Separate traces of a short recording had one hardware interval for each of 81 predictions, with `ane` and with `all`. This shows that it did work for every prediction, not that every operation ran there.
 - **Text:** all routes made 136 updates and cut at the same places. `ane` and `all` differed from `native` by one character.
 - **Memory:** the process peak was 146 MiB with `ane` and 167 MiB with `native`. The system lists another 193 MiB of neural memory for `ane` in a separate account. The two are not one total.
-- **Once, not for each run:** the first load can include about 5 s of preparation by the system. Later loads took 0.1 to 0.3 s, and the warm-up 0.2 to 0.5 s.
+- **Preparation, not part of the runs above:** a full run of the [lab app's run logic](../Lab/README.md) on this Mac, without its compiled models but with the system caches left as they were, took 250 ms to restore, 243 ms to compile, 6.00 s to load and 205 ms to warm up. The load can include preparation by the system. The two `ane` runs in the table loaded the model again in 0.119 s and 0.295 s. A device may have to prepare it more than once.
 
 **Less CPU time does not mean less energy.** Energy was not measured. An iPhone can place, prepare and run the model differently, so none of these numbers predict it.
 
