@@ -14,7 +14,10 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import sys
 from types import SimpleNamespace as Record
+
+sys.dont_write_bytecode = True
 
 from export_state import BLOCKS, StateGraph, query_order
 from export import HIDDEN, Layout, new_output, operations
