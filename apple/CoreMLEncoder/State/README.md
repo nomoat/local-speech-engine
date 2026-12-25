@@ -115,7 +115,21 @@ python check.py "$OUT/bin/coreml-state" "$DATA" "$OUT/shift-800" "$PCM" ane
 
 ## Research: one head at a time
 
-`export_heads.py` exports the 800-row model with another layout of the attention products only, to find out if that lowers the Neural Engine time of a prediction. `split` keeps the products but computes each head alone. `channels` uses the channels-first layout and einsum of [Apple's transformer guide](https://machinelearning.apple.com/research/neural-engine-transformers). States, inputs and weights are the same, so `coreml-state` runs both without a change. **Neither was exported or measured yet.** They are not candidates for the lab app.
+`export_heads.py` exports the 800-row model with another layout of the attention products only, to find out if that lowers the Neural Engine time of a prediction. `split` keeps the products but computes each head alone. `channels` uses the channels-first layout and einsum of [Apple's transformer guide](https://machinelearning.apple.com/research/neural-engine-transformers). States, inputs and weights are the same, so `coreml-state` runs both without a change.
+
+**Result at `d7f9dd4`: neither layout helped, so the original stays.** On the M5 Pro Mac:
+
+| Layout | Group p50 | Neural Engine time |
+|---|---|---|
+| Original | 7.44 ms | 516.85 ms |
+| `split` | 7.50 ms | 524.25 ms |
+| `channels` | 7.77 ms | 547.55 ms |
+
+- **Group p50** is the mean of four fast passes over 61.53 s of audio, with 401 predictions each.
+- **Neural Engine time** is the mean total of two separate traces. Each trace had 81 hardware predictions, warm-up included.
+- Both new layouts have a `model.mlmodel` above the 1 MiB limit of the restore code. They were only compiled directly, and the limit stays.
+
+This says nothing about energy use on an iPhone.
 
 ## Known risks
 
