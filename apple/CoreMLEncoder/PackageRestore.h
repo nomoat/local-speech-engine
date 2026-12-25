@@ -1,4 +1,6 @@
 #pragma once
+#include "Step.h"
+
 #include <cstdint>
 #include <string>
 
@@ -22,4 +24,5 @@ struct RestoreReport {
 // has the expected digest. Needs memory for one file at a time, under 32 MiB in
 // all. Blocks the caller, and refuses the main thread on iOS. Throws the reason.
 RestoreReport restorePackages(const std::string& data, const std::string& supplement,
-                              const std::string& expectedSHA256, const std::string& output);
+                              const std::string& expectedSHA256, const std::string& output,
+                              const Step& step = {});

@@ -213,7 +213,7 @@ struct CoreMLSegments::Impl {
     }
 };
 
-CoreMLSegments::CoreMLSegments(const std::string& folder, Units units, const std::vector<std::string>& sources)
+CoreMLSegments::CoreMLSegments(const std::string& folder, Units units, const std::vector<std::string>& sources, const Step& step)
     : impl(std::make_unique<Impl>()) {
     @autoreleasepool {
         NSDictionary* manifest = readManifest(folder);
@@ -229,6 +229,7 @@ CoreMLSegments::CoreMLSegments(const std::string& folder, Units units, const std
         impl->settings.assign(static_cast<const char*>(settings.bytes), settings.length);
         auto& m = *impl;
         for (int i = 0; i < kSegments; ++i) {
+            if (step) step("load", double(i) / kSegments);
             const auto start = Clock::now();
             NSError* error = nil;
             MLModel* model = [MLModel modelWithContentsOfURL:fileURL(folder + "/" + segmentName(i) + ".mlmodelc")
@@ -290,7 +291,7 @@ const std::string& CoreMLSegments::settings() const { return impl->settings; }
 const std::string& CoreMLSegments::lastError() const { return impl->error; }
 CoreMLSegments::Stats CoreMLSegments::takeStats() { return std::exchange(impl->stats, {}); }
 
-std::vector<double> compileSegments(const std::string& packages, const std::string& output) {
+std::vector<double> compileSegments(const std::string& packages, const std::string& output, const Step& step) {
     @autoreleasepool {
 #if TARGET_OS_IPHONE
         if (NSThread.isMainThread) throw std::runtime_error("compile packages on a background thread");
@@ -300,6 +301,7 @@ std::vector<double> compileSegments(const std::string& packages, const std::stri
         NSFileManager* files = NSFileManager.defaultManager;
         std::vector<double> times;
         for (int i = 0; i < kSegments; ++i) {
+            if (step) step("compile", double(i) / kSegments);
             @autoreleasepool {
                 __block NSURL* compiled = nil;
                 __block NSError* failure = nil;

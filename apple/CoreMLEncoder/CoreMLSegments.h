@@ -1,4 +1,5 @@
 #pragma once
+#include "Step.h"
 #include "streaming.h"
 
 #include <string>
@@ -22,7 +23,8 @@ public:
 
     // Loads compiled models. The manifest must name these source files, given as
     // "name:sha256". Throws with the reason.
-    CoreMLSegments(const std::string& compiledFolder, Units units, const std::vector<std::string>& sources);
+    CoreMLSegments(const std::string& compiledFolder, Units units, const std::vector<std::string>& sources,
+                   const Step& step = {});
     ~CoreMLSegments() override;
 
     void begin(const asr::Matrix& x) override;
@@ -44,7 +46,7 @@ private:
 // Compiles every package on this machine and copies the manifest. The output
 // must not exist and appears only when it is complete. Returns the time for each
 // one in milliseconds. Blocks the caller, and refuses the main thread on iOS.
-std::vector<double> compileSegments(const std::string& packages, const std::string& output);
+std::vector<double> compileSegments(const std::string& packages, const std::string& output, const Step& step = {});
 
 // JSON with the devices that Core ML supports and prefers for each operation.
 // This is a plan, not a record of what ran.

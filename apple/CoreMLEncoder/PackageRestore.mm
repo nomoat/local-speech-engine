@@ -215,10 +215,11 @@ Supplement readSupplement(const std::string& path, const std::string& expected) 
 }
 
 // Opens and verifies all eight files. Keeps only the weight shards open.
-std::vector<std::unique_ptr<File>> openShards(const std::string& folder) {
+std::vector<std::unique_ptr<File>> openShards(const std::string& folder, const Step& step) {
     std::vector<std::unique_ptr<File>> shards(kShards);
     Bytes buffer(1 << 20);
     for (int i = 0; i < lst_file_count(); ++i) {
+        if (step) step("restore", 0);
         const LSTFile& expected = *lst_file(i);
         try {
             auto file = std::make_unique<File>(folder + "/" + expected.name);
@@ -264,7 +265,8 @@ void copyMatrix(const MatrixSource& m, const File& shard, Bytes& tile, uint8_t* 
 
 } // namespace
 
-RestoreReport restorePackages(const std::string& data, const std::string& path, const std::string& expected, const std::string& output) {
+RestoreReport restorePackages(const std::string& data, const std::string& path, const std::string& expected, const std::string& output,
+                              const Step& step) {
     @autoreleasepool {
 #if TARGET_OS_IPHONE
         require(!NSThread.isMainThread, "restore packages on a background thread");
@@ -272,7 +274,7 @@ RestoreReport restorePackages(const std::string& data, const std::string& path, 
         RestoreReport report;
         auto start = Clock::now();
         const auto supplement = readSupplement(path, expected);
-        const auto shards = openShards(data);
+        const auto shards = openShards(data, step);
         report.supplementBytes = int64_t(supplement.content.size());
         report.files = int(supplement.entries.size());
         report.matrices = supplement.matrices;
@@ -281,7 +283,10 @@ RestoreReport restorePackages(const std::string& data, const std::string& path, 
         StagedFolder folder(output);
         const uint8_t* rest = supplement.content.data() + supplement.payload;
         Bytes content, tile;
+        int64_t total = 0;
+        for (const auto& entry : supplement.entries) total += entry.bytes;
         for (const auto& entry : supplement.entries) {
+            if (step) step("restore", double(report.restoredBytes) / double(total));
             start = Clock::now();
             content.resize(size_t(entry.bytes));
             int64_t done = 0;

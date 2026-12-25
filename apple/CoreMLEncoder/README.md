@@ -2,7 +2,7 @@
 
 This runs the real 24-block streaming encoder through Core ML, to find out whether the Apple Neural Engine (ANE) suits it. It is not part of a product. The product SDK builds do not define `ASR_SEGMENT_EXPERIMENT` and contain none of this code.
 
-**Status: experiment only.** Commit `d282c18` ran on one M5 Pro Mac, and a trace showed Neural Engine activity for all 25 segments. Results for iPhone, energy and battery do not exist. The small supplement below is newer than those measurements and is not verified yet.
+**Status: experiment only.** Commit `d282c18` ran on one M5 Pro Mac, and a trace showed Neural Engine activity for all 25 segments. Results for iPhone, energy and battery do not exist. The small supplement below was verified on the same Mac at `a39bcf9`. The iPhone app in [Lab](Lab/README.md) is not built or run yet.
 
 ## Design
 
@@ -50,7 +50,7 @@ Input is headerless 16 kHz mono PCM16, read in 32 ms blocks. The tool applies th
 
 ## Small supplement
 
-A complete int4 export has about 195 MiB, but its 192 matrices are the bytes of the installed data files in another order. `pack.py` replaces them with their positions. The device rebuilds the packages from the eight files and the supplement, byte for byte, and then uses the normal Core ML compiler.
+A complete int4 export has about 194 MiB, but its 192 matrices are the bytes of the installed data files in another order. `pack.py` replaces them with their positions. The device rebuilds the packages from the eight files and the supplement, byte for byte, and then uses the normal Core ML compiler.
 
 ```sh
 "$PYTHON" apple/CoreMLEncoder/pack.py "$DATA" "$OUT/int4" "$OUT/int4.supplement"   # prints its SHA-256
@@ -59,6 +59,7 @@ diff -r "$OUT/int4" "$OUT/restored"
 "$OUT/bin/coreml-asr" compile "$OUT/restored" "$OUT/restored-compiled"
 ```
 
+- For `--norm layer_norm` the supplement has 2.81 MiB. On the M5 Pro Mac, all 76 files were rebuilt without a difference in 0.3 s, with a footprint of 18.3 MiB. Both copies exist until compiling ends, about 389 MiB.
 - `pack.py` reads an existing export, because each export has new identifiers. It accepts every variant with int4 weights. It stops if a matrix does not occur exactly once, or if the result exceeds 5 MiB.
 - `restore` checks the supplement, the eight data files and every rebuilt file. A failure removes its own temporary folder and leaves no output. It never replaces an existing folder.
 - The expected SHA-256 must come from something the app already trusts, such as a constant in the signed app. The digests inside the supplement detect damage only.
@@ -69,7 +70,7 @@ These costs are separate:
 | Cost | When | Where to read it |
 |---|---|---|
 | Download | Once | `supplementBytes` |
-| Restore | Once: hashing, about 195 MiB of writes | `restore`: `verifyMs`, `assembleMs`, `writeMs`, `memory` |
+| Restore | Once: hashing, about 194 MiB of writes | `restore`: `verifyMs`, `assembleMs`, `writeMs`, `memory` |
 | Compile | Once | `compile`: `wallMs`, `compiledBytes` |
 | First load | After compiling, can include work by the system | `run`: `load` |
 | Runtime memory | While loaded | `run`: `memory` |
@@ -84,7 +85,7 @@ The supplement reduces the download, not the storage: the compiled models still 
 - **Process CPU** covers this process only. ANE requests also use system services such as `aned`. Measure those separately.
 - **Time** is reported separately for compiling, loading, warm-up and steady groups. The first load after compiling can include specialization by the system, so load twice.
 - **Pace** matters. Use `realtime` for CPU, latency and energy. `fast` measures throughput only.
-- **Memory** has the process footprint and the neural memory that the system charges outside it.
+- **Memory** has the process footprint and the neural memory that the system charges outside it. `footprintPeakMiB` covers the whole life of the process. `sampledMemory` has the highest values seen in one pass, about twice a second.
 
 ## Confirm the device
 
@@ -98,7 +99,7 @@ Report ANE use only if a trace shows it for these models.
 
 ## iPhone
 
-`build.sh` also builds `libCoreMLEncoderExperiment.a` for iOS 18. It has the SDK functions, `CoreMLSegments`, `openSegmentRecognizer` and `restorePackages`. It exists to prove that the code builds for a device. Do not link it with the product SDK, because the symbols collide. A test app calls `restorePackages`, then `compileSegments`, on a background queue. Both refuse the main thread. The app chooses the folder and excludes it from backup.
+`build.sh` also builds `libCoreMLEncoderExperiment.a` for iOS 18. It has the SDK functions, `CoreMLSegments`, `openSegmentRecognizer` and `restorePackages`. It exists to prove that the code builds for a device. Do not link it with the product SDK, because the symbols collide. [Lab](Lab/README.md) is a small app for manual measurements. Another app calls `restorePackages`, then `compileSegments`, on a background queue, and can use `runBenchmark` for the same report as the command line tool. A `Step` callback gives progress and can stop the work. Both refuse the main thread. The app chooses the folder and excludes it from backup.
 
 ## Next steps, depending on the results
 
