@@ -8,11 +8,11 @@ The first load of the [single-prediction encoder](../State/README.md) can take l
 
 Other programs were running, so the times are only a guide. They say nothing about the speed, the memory or the energy use of an iPhone. "Core ML" means that the CPU and the Neural Engine were allowed. Which hardware ran each prediction was not checked here.
 
-**A 61.53 s recording in real time,** through the pipeline and voice detection of Impo. Each run gave 136 text updates, each equal to the reference of the engine that its utterance used.
+**A 61.53 s recording in real time,** through the pipeline and voice detection of Impo. Each run gave 136 text updates, each equal to the reference of the engine that its utterance used. First text and readiness count from the first audio that was sent. Opening the CPU engine happens before that and is measured separately.
 
 | Run | Process CPU | Longest wait of audio | Notes |
 |---|---|---|---|
-| Cold start: empty app cache, prepared from second 0 | 7.94 s, with the preparation | 0.73 s | First text at 0.74 s, model ready at 12.5 s. Utterance 1 used the CPU engine, 2 and 3 Core ML. |
+| Cold start with an empty app cache, prepared from second 0 | 7.94 s, with the preparation | 0.73 s | First text at 0.74 s. The model was first seen ready at 12.46 s. Utterance 1 used the CPU engine, 2 and 3 Core ML. |
 | Prepared before, turned off at 20 s and allowed at 21 s | 5.42 s, without the preparation | 0.70 s | 124 groups rebuilt in 657 ms |
 | Prepared before, with an injected failure, a timeout, an unload and three new preparations | 10.48 s, with those three | 1.63 s | The timeout itself waits 1 s |
 
@@ -22,15 +22,15 @@ Other programs were running, so the times are only a guide. They say nothing abo
 
 **One recording of 16 min 51.84 s, once, in real time,** made of seven synthetic Chinese and English recordings with silence between them. It is not a real meeting.
 
-- All 54 utterances ended, with the same cuts as the reference. None was empty, and no audio was dropped.
-- All 2,400 text updates were equal to the reference of the engine in use: the CPU engine for utterance 1, Core ML for 2 to 54.
+- All 54 utterances ended with text, and their cuts matched the reference. The pipeline reported no overload.
+- All 2,400 text updates were equal to the reference of the engine in use. Utterance 1 used the CPU engine, and 2 to 54 used Core ML.
 - The longest wait was 1.09 s. The process used 57.33 s of CPU time, 5.7% of one core, with the cold preparation and without system services.
-- 13 of 1,125 characters were wrong in Chinese, as with either engine alone. In English, 236 of 1,730 words were wrong, against 236 with Core ML alone and 242 with the CPU engine alone. This does not show which one is more accurate.
-- **Memory:** the peak footprint was 333 MiB, with two copies of the audio of about 31 MiB each. The cold 61.53 s run had 274 MiB. About 193 MiB of Core ML memory comes on top of both.
+- Chinese had 13 character edits against 1,125 reference characters, the same as with either engine alone. English had 236 word edits against 1,730 reference words. Core ML alone also had 236, and the CPU engine alone had 242. Edits include insertions and deletions. This does not show which engine is more accurate.
+- The peak footprint of the process was 333 MiB, with two copies of the audio of about 31 MiB each. The cold 61.53 s run had 274 MiB. The system reports about 193 MiB of neural memory separately. Do not add the two counts to estimate how much physical memory was used.
 
-**Also passed:** 19 switches inside an utterance and 18 more in the long recording with real Core ML, stops during a real load, damaged or foreign files, and address and thread sanitizers. Under the sanitizers, 22 of the 25 switch tests ran.
+**Also passed** were 19 switches inside an utterance and 18 more in the long recording with real Core ML, stops during a real load, damaged or foreign files, and address and thread sanitizers. Under the sanitizers, 22 of the 25 switch tests ran.
 
-**Not covered:** an iPhone, suspension by the system, a full disk, real meetings, and repeated long runs.
+**Not covered** are an iPhone, suspension by the system, a full disk, real meetings, and repeated long runs.
 
 ## How it works
 
