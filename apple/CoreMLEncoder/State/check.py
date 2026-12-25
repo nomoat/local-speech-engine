@@ -4,7 +4,8 @@
 usage: check.py <coreml-state> <data folder> <new export with 800 or 1280 rows> <pcm> [cpu|ane]
 
 Runs one step at a time, with local files only: pack, restore, damaged
-supplements, compile, resets, and the whole recording on both engines. It checks
+supplements, compile, the history probe, resets, and the whole recording on both
+engines. It checks
 correctness, not speed, and never prints transcripts. Needs about 400 MB in the
 temporary folder, which it removes at the end. Run it with the Python that made
 the export.
@@ -99,10 +100,32 @@ def check_restore(tool, data, export, work):
     return restored
 
 
+def check_history(tool, data, compiled, route):
+    """Made-up input, no audio: lengths, limits and refused groups in one process."""
+    probes = {reset: command(tool, "probe", data, compiled, route, reset) for reset in ("fresh", "masked")}
+    # The probe starts 18 utterances. Nine of them follow a refused group: the
+    # first use, a group after the last row, wrong positions, a skipped group and
+    # five bad inputs. masked must take a new state for exactly these nine, and
+    # fresh for all 18. Fewer means that an old state was used after a failure.
+    resets = {"fresh": 18, "masked": 9}
+    for reset, probe in probes.items():
+        # "input" and "position" are refusals. Only "history" is about stored rows.
+        failed = [f"{c['about']}: {c['check']}" for c in probe["checks"] if not c["passed"]]
+        require(probe["passed"] and not failed, f"history probe, {reset}: {failed}, other failures: {probe['otherFailures']}")
+        require(not probe["otherFailures"], f"history probe, {reset}: unexpected failures: {probe['otherFailures']}")
+        require(len(probe["checks"]) == 29, f"history probe, {reset}: {len(probe['checks'])} checks, not 29")
+        require(probe["utterancesStarted"] == 18 and probe["resets"] == probe["expectedResets"] == resets[reset],
+                f"history probe, {reset}: {probe['resets']} resets, not {resets[reset]}")
+    require(probes["fresh"]["outputsFNV1a"] == probes["masked"]["outputsFNV1a"], "hidden rows change the result of the probe")
+    print(f"history: 29 checks with fresh and with masked, {probes['fresh']['rows']} rows, equal outputs")
+
+
 def check_speech(tool, data, compiled, pcm, route):
     # Exits with an error if old history changes the result after a reset.
     reset = command(tool, "compare", data, compiled, route, pcm, 30, "masked")
     require(reset["sameAfterReset"] and reset["states"] == 1, "a reset is not exact")
+    other = command(tool, "compare", data, compiled, route, pcm, 30, "fresh")
+    require(other["sameAfterReset"] and other["outputsFNV1a"] == reset["outputsFNV1a"], "fresh and masked give other outputs")
 
     runs = {"native": command(tool, "run", data, "native", "-", pcm, "fast", 1),
             "state": command(tool, "run", data, route, compiled, pcm, "fast", 2, "masked")}
@@ -137,6 +160,7 @@ def main():
         work = Path(folder)
         restored = check_restore(tool, data, export, work)
         command(tool, "compile", restored, work / "compiled")
+        check_history(tool, data, work / "compiled", route)
         check_speech(tool, data, work / "compiled", pcm, route)
     print(f"PASS, Core ML allowed to use: {route}")
 

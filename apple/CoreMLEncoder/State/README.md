@@ -97,7 +97,9 @@ Each block has two states: keys, 1 × 8 × 110 × rows, and values, 1 × 8 × 12
 
 **Two ways to add rows.** `slice` writes four rows at a moving position. `shift` drops the oldest four places and appends, so that every position in the graph is fixed. `shift` rewrites the complete state, which is about 700 MiB for each second of audio at full size. In both, attention reads all places, also the hidden ones. In our tests, only `shift` ran mostly on the Neural Engine.
 
-**Reset.** `fresh` takes a new state of zeros for each utterance. `masked` keeps the memory and hides every old row until it is overwritten. Both must give the same result. After any error, the next utterance gets a new state. A group that does not continue the history in the state is an error.
+**Reset.** `fresh` takes a new state of zeros for each utterance. `masked` keeps the memory and hides every old row until it is overwritten. Both must give the same result.
+
+**Refusals.** The encoder refuses a group before it asks Core ML for anything, in two cases. A wrong position is negative, inside a group, after the last row, or not the next group of the history. A bad input is infinite, not a number, or too large for Float16. After any failure, also a failed prediction, the state is not used again. That utterance cannot go on, and the next one gets a new state. Before this check, the mark of a failed state could match a wrong position of -1, and a model could turn a bad input into an output that looked valid.
 
 **Pilot.** `--blocks N` puts only the first N blocks in Core ML. The CPU engine runs the others, so the text is still complete.
 
@@ -143,7 +145,28 @@ It accepts only 24 blocks with `--cache shift` and 800 or 1280 rows. The format,
 python check.py "$OUT/bin/coreml-state" "$DATA" "$OUT/shift-800" "$PCM" ane
 ```
 
-`check.py` runs one step at a time. It compares every restored byte, and expects damaged supplements to fail without leaving files. It then checks an exact reset, one prediction for each group, the use of the whole recording, and the same utterances as the CPU engine without a lost sentence. It does not measure speed. It removes its temporary folder and prints no transcript.
+`check.py` runs one step at a time. It compares every restored byte, and expects damaged supplements to fail without leaving files. It then runs the [history probe](#history-probe) and checks an exact reset, the same outputs with `fresh` and `masked`, one prediction for each group, the use of the whole recording, and the same utterances as the CPU engine without a lost sentence. It does not measure speed. It removes its temporary folder and prints no transcript.
+
+## History probe
+
+```sh
+"$OUT/bin/coreml-state" probe "$DATA" "$OUT/shift-800-compiled" ane masked
+```
+
+It needs no audio. It runs 18 utterances with made-up input in one process: short, half and full ones, with refused groups between them. It has 29 checks of three kinds, named in `about`.
+
+| `about` | What must hold |
+|---|---|
+| `input` | A group with a value that is not a number, plus or minus infinity, or a finite value outside the Float16 range is refused |
+| `position` | A negative position, one inside a group, one after the last row, one far outside, a skipped group and the last group without its history are refused. So is the right next group after any failure. |
+| `history` | Each output equals that of the same groups in the first utterance, bit for bit, also after every refusal. A new state is taken exactly when it must be. |
+
+- **A refusal counts** only if the encoder itself threw the error of that reason, `BadEncoderInput` or `BadEncoderPosition`, and asked Core ML for no prediction. An error from the model, or any other failure, does not count and is listed in `otherFailures`.
+- **Only `history`** is about the stored rows. A failed `input` or `position` check means that a fault was not refused.
+- **`resets`** counts new Core ML states. Nine of the 18 utterances follow a refused group. `masked` must take a new state for exactly these 9, and `fresh` for all 18. `check.py` wants these numbers.
+- **Exit code 3** means that a check failed. `checks` and `failedChecks` say which.
+
+The made-up input is not speech, so the probe says nothing about text. On the research branch of this probe, with the same checks, it passed on one Mac for 1 and 24 blocks with `cpu` and `ane`. It has not run at this commit.
 
 ## Reading the output
 

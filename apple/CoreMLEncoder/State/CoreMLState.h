@@ -12,8 +12,10 @@ class CoreMLState final : public asr::EncoderGroup, public CoreMLEngine {
 public:
     // How a new utterance forgets the last one. fresh takes a new state, with
     // zeros. masked keeps the memory and hides every old row until it is
-    // overwritten, which must give the same results. After a failure both take a
-    // new state.
+    // overwritten, which must give the same results. After any failure both take
+    // a new state, and the utterance that failed cannot go on. A wrong position
+    // throws BadEncoderPosition and a bad input BadEncoderInput, both before any
+    // prediction.
     enum class Reset { fresh, masked };
 
     CoreMLState(const std::string& compiledFolder, Units units, const std::vector<std::string>& sources,

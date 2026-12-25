@@ -48,7 +48,7 @@ struct CoreMLState::Impl {
     MLState* state = nil;
     id<MLFeatureProvider> features = nil;
     MLPredictionOptions* options = [MLPredictionOptions new];
-    // Rows in the state, or -1 after a failure or while a prediction runs.
+    // Rows in the state, or -1 before the first group, after a failure and while a group runs.
     int held = -1;
     std::vector<double> loadMs;
     std::string settings, error;
@@ -92,8 +92,9 @@ struct CoreMLState::Impl {
         if (!ok) throw std::runtime_error("the model does not have the shapes in its manifest");
     }
 
-    void startUtterance() {
-        if (reset == Reset::fresh || !state || held < 0) {
+    // usable is false before the first utterance and after any failure.
+    void startUtterance(bool usable) {
+        if (reset == Reset::fresh || !state || !usable) {
             const auto start = Clock::now();
             state = nil; // Release first. A state can take more than 100 MiB.
             state = [model newState];
@@ -127,6 +128,7 @@ struct CoreMLState::Impl {
         id<MLFeatureProvider> result = nil;
         std::string reason;
         const auto start = Clock::now();
+        ++stats.attempts;
         @try {
             result = [model predictionFromFeatures:features usingState:state options:options error:&failure];
         } @catch (NSException* exception) {
@@ -145,10 +147,15 @@ struct CoreMLState::Impl {
     }
 
     void run(asr::Matrix& x, int previous) {
-        if (previous == 0) startUtterance();
-        else if (previous != held) throw std::runtime_error("the Core ML state does not have the complete history");
-        held = -1;
-        if (previous + kRows > rows) throw std::runtime_error("the utterance is longer than the Core ML state");
+        // From here on every failure, also one in startUtterance, leaves no
+        // usable state. The next utterance then takes a new one. Without this,
+        // the -1 of a failure could match a wrong position of -1.
+        const int expected = std::exchange(held, -1);
+        // Before anything uses the position: the rotary table and the mask trust it.
+        if (previous < 0 || previous % kRows) throw BadEncoderPosition("the encoder got an invalid position: " + std::to_string(previous));
+        if (previous > rows - kRows) throw BadEncoderPosition("the utterance is longer than the Core ML state");
+        if (previous && previous != expected) throw BadEncoderPosition("the Core ML state does not have the complete history");
+        if (previous == 0) startUtterance(expected >= 0);
         auto start = Clock::now();
         prepare(x, previous);
         stats.convertMs += since(start);

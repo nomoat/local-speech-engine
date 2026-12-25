@@ -86,7 +86,7 @@ public:
         }
         if (vget_lane_u64(vreinterpret_u64_u16(bad), 0) == 0) return;
         for (int c = 0; c < channels; ++c) vst1_u8(lock.base + size_t(c) * lock.stride, vdup_n_u8(0));
-        throw std::runtime_error("an input of Core ML is not finite, or too large for Float16");
+        throw BadEncoderInput("an input of Core ML is not finite, or too large for Float16");
     }
     // Calls body(first byte, bytes in a row) while the memory is locked.
     template <typename Body> void edit(Body body) {
