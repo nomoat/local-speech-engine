@@ -174,6 +174,15 @@ void CoreMLState::run(asr::Matrix& x, int previous) {
 }
 
 int CoreMLState::blocks() const { return impl->blocks; }
+std::string CoreMLState::allowedUnits() const {
+    switch (impl->model.configuration.computeUnits) {
+    case MLComputeUnitsCPUOnly: return "cpu";
+    case MLComputeUnitsCPUAndNeuralEngine: return "ane";
+    case MLComputeUnitsAll: return "all";
+    case MLComputeUnitsCPUAndGPU: return "gpu";
+    }
+    return "unknown";
+}
 const std::vector<double>& CoreMLState::loadMs() const { return impl->loadMs; }
 const std::string& CoreMLState::settings() const { return impl->settings; }
 const std::string& CoreMLState::lastError() const { return impl->error; }

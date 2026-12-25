@@ -34,10 +34,6 @@ double percentile(std::vector<float> values, double p) {
     std::sort(values.begin(), values.end());
     return values[size_t(std::lround(p * double(values.size() - 1)))];
 }
-NSDictionary* summary(const std::vector<float>& values) {
-    return @{@"count" : @(values.size()), @"p50" : @(percentile(values, .5)), @"p95" : @(percentile(values, .95)),
-             @"max" : @(percentile(values, 1))};
-}
 NSArray* numbers(const std::vector<double>& values) {
     NSMutableArray* result = [NSMutableArray new];
     for (double v : values) [result addObject:@(v)];
@@ -45,6 +41,11 @@ NSArray* numbers(const std::vector<double>& values) {
 }
 
 } // namespace
+
+NSDictionary* summary(const std::vector<float>& values) {
+    return @{@"count" : @(values.size()), @"p50" : @(percentile(values, .5)), @"p95" : @(percentile(values, .95)),
+             @"max" : @(percentile(values, 1))};
+}
 
 double processCPUMs() {
     rusage usage{};

@@ -22,6 +22,9 @@ public:
 
     void run(asr::Matrix& x, int previous) override;
     int blocks() const; // Blocks 0 to blocks() - 1 are in the model.
+    // Read back from the loaded model: "cpu", "ane", "all" or "gpu". This is what
+    // Core ML may use, not what it used.
+    std::string allowedUnits() const;
 
     const std::vector<double>& loadMs() const override;
     const std::string& settings() const override;

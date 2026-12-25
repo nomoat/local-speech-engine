@@ -50,6 +50,7 @@ Units parseUnits(const std::string& name);
 ModelHandle openModel(const std::string& folder);
 std::vector<std::string> dataSources(); // The files compiled into the library, as "name:sha256".
 
+NSDictionary* summary(const std::vector<float>& values); // count, p50, p95 and max.
 double processCPUMs(); // User and system time of this process only.
 // The "Peak" value covers the whole life of the process, not one run.
 NSDictionary* processMemory();

@@ -37,6 +37,12 @@ Reset parseReset(const std::string& name) {
     return Reset::masked;
 }
 
+// Stops a run that would measure other compute units than its name says.
+void requireUnits(const CoreMLState& state, const std::string& route) {
+    const auto actual = state.allowedUnits();
+    require(actual == route, "the model was loaded for " + actual + ", not for " + route);
+}
+
 // Core ML runs its blocks and the CPU engine the others, if there are any.
 struct Encoder final : asr::EncoderGroup {
     std::shared_ptr<CoreMLState> state;
@@ -60,21 +66,31 @@ int run(const std::vector<std::string>& args) {
     options.passes = args.size() > 6 ? std::clamp(std::stoi(args[6]), 1, 100) : 1;
     const std::string resetName = args.size() > 7 ? args[7] : "fresh";
     const auto reset = parseReset(resetName);
-    std::shared_ptr<CoreMLState> state;
+    // The state refers to the model, which runBenchmark owns. So only the benchmark
+    // keeps the state alive. allowed is the setting of the model that was loaded.
+    std::weak_ptr<CoreMLState> state;
+    std::string allowed;
     if (route == "native") {
         options.route = route;
     } else {
         const auto units = parseUnits(route);
         options.route = "state-" + route + "-" + resetName;
-        options.custom.load = [&](const LSTModel* model, const Step& step) {
-            state = std::make_shared<CoreMLState>(compiled, units, dataSources(), segmentModel(model), reset, step);
-            return state;
+        // Both run after this block has ended. Copy everything except the results.
+        options.custom.load = [&state, &allowed, route, compiled, units, reset](const LSTModel* model, const Step& step) {
+            auto loaded = std::make_shared<CoreMLState>(compiled, units, dataSources(), segmentModel(model), reset, step);
+            allowed = loaded->allowedUnits();
+            requireUnits(*loaded, route);
+            state = loaded;
+            return loaded;
         };
-        options.custom.open = [&](const LSTModel* model) {
-            return openGroupRecognizer(model, std::make_shared<Encoder>(state, segmentModel(model)));
+        options.custom.open = [&state](const LSTModel* model) {
+            auto loaded = state.lock();
+            require(bool(loaded), "the Core ML state is not loaded");
+            return openGroupRecognizer(model, std::make_shared<Encoder>(std::move(loaded), segmentModel(model)));
         };
     }
-    NSDictionary* report = runBenchmark(options, pcm);
+    NSMutableDictionary* report = [runBenchmark(options, pcm) mutableCopy];
+    if (!allowed.empty()) report[@"allowedUnits"] = @(allowed.c_str());
     print(report);
     if ([report[@"complete"] boolValue]) return 0;
     std::cerr << "coreml-state: " << [report[@"error"] UTF8String] << '\n';
@@ -126,12 +142,15 @@ struct Comparison final : asr::EncoderGroup {
 // Three utterances: the first half, everything, and the first half again. The
 // last one follows a longer one, so an old row that stays visible changes it.
 int compare(const std::vector<std::string>& args) {
-    const double seconds = std::clamp(args.size() > 5 ? std::stod(args[5]) : 20., 2., 47.);
+    const double wanted = args.size() > 5 ? std::stod(args[5]) : 20;
+    require(std::isfinite(wanted), "the seconds must be a finite number");
+    const double seconds = std::clamp(wanted, 2., 47.);
     const auto reset = parseReset(args.size() > 6 ? args[6] : "fresh");
     auto pcm = readPCM(args[4]);
     pcm.resize(std::min(pcm.size(), size_t(seconds * 16000)));
     auto model = openModel(args[1]);
     auto state = std::make_shared<CoreMLState>(args[2], parseUnits(args[3]), dataSources(), segmentModel(model.get()), reset);
+    requireUnits(*state, args[3]);
     auto comparison = std::make_shared<Comparison>(state, segmentModel(model.get()));
     RecognizerHandle recognizer(openGroupRecognizer(model.get(), comparison), lst_recognizer_close);
     require(bool(recognizer), "cannot open the recognizer");
@@ -155,8 +174,11 @@ int compare(const std::vector<std::string>& args) {
         [positions addObject:item];
     }
     const auto stats = state->takeStats();
+    require(!stats.groupMs.empty(), "Core ML was not used");
     print(@{@"kind" : @"numerical comparison with CPU inputs, no transcript", @"settings" : @(state->settings().c_str()),
             @"audioSeconds" : @(double(pcm.size()) / 16000), @"predictions" : @(stats.predictions), @"states" : @(stats.states),
+            @"allowedUnits" : @(state->allowedUnits().c_str()), @"firstGroupPredictMs" : @(stats.groupMs.front()),
+            @"groupPredictMs" : summary(stats.groupMs), // Includes the first group.
             @"byPosition" : positions, @"sameAfterReset" : @(change == 0), @"largestChangeAfterReset" : @(change)});
     return change == 0 ? 0 : 3;
 }
