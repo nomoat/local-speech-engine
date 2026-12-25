@@ -80,11 +80,14 @@ struct ResultStore {
     /// Every comparison with at least one valid run, the newest first.
     func sessions() -> [Session] {
         let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        return folders.sorted { $0.lastPathComponent > $1.lastPathComponent }.compactMap { folder in
-            var session = Session(folder: folder)
-            for route in LabRoute.all { session.reports[route.key] = load(folder.appendingPathComponent(route.key + ".json"), route) }
-            return session.reports.isEmpty ? nil : session
-        }
+        return folders.sorted { $0.lastPathComponent > $1.lastPathComponent }.map(session).filter { !$0.reports.isEmpty }
+    }
+
+    /// One comparison with the valid runs that are really saved.
+    func session(in folder: URL) -> Session {
+        var session = Session(folder: folder)
+        for route in LabRoute.all { session.reports[route.key] = load(folder.appendingPathComponent(route.key + ".json"), route) }
+        return session
     }
 
     func newSession() -> Session { Session(folder: root.appendingPathComponent(Self.stamp())) }
@@ -142,6 +145,8 @@ final class Lab: ObservableObject {
     @Published private(set) var earlier: [ResultStore.Session] = []
     @Published private(set) var missing: [String] = []
     @Published private(set) var message: Message?
+    /// The last run did not count, and the results on screen are from an earlier comparison.
+    @Published private(set) var showsEarlierResults = false
 
     let configured: Bool
     private let input: URL
@@ -214,6 +219,7 @@ final class Lab: ObservableObject {
         stopping = false
         leftApp = false
         message = nil
+        showsEarlierResults = false
         // A route that this comparison already has belongs to a new one.
         let target: ResultStore.Session
         if !tryOut, let session, routes.allSatisfy({ session.reports[$0.key] == nil }) {
@@ -244,7 +250,7 @@ final class Lab: ObservableObject {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     application.isIdleTimerDisabled = idleTimerDisabled
-                    self.finish(failure: failure, saveError: saveError, tryOut: tryOut)
+                    self.finish(failure: failure, saveError: saveError, tryOut: tryOut, folder: folder)
                 }
             }
         }
@@ -254,14 +260,14 @@ final class Lab: ObservableObject {
         if running { progress = Progress(title: title, fraction: min(max(fraction, 0), 1)) }
     }
 
-    private func finish(failure: [String: Any]?, saveError: Error?, tryOut: Bool) {
+    private func finish(failure: [String: Any]?, saveError: Error?, tryOut: Bool, folder: URL) {
         if let failure, failure["cancelled"] as? Bool == true {
             message = Message(text: (leftApp ? "The app went into the background. This run was discarded." : "Stopped. This run was discarded.") + " Completed results are still available.")
         } else if let failure {
             let phase = failure["failedPhase"] as? String ?? "", error = failure["error"] as? String ?? "unknown error"
-            // Only a problem of the candidate, so the CPU result still counts.
-            let kept = isSinglePrediction && failure["route"] as? String == LabRoute.ANE.key
-                && store.sessions().first?.reports[LabRoute.native.key] != nil ? "The native CPU result is still available. " : ""
+            // Only a problem of the candidate, so a CPU result of this same comparison still counts.
+            let kept = isSinglePrediction && !tryOut && failure["route"] as? String == LabRoute.ANE.key
+                && store.session(in: folder).reports[LabRoute.native.key] != nil ? "The native CPU result is still available. " : ""
             message = Message(text: "Run discarded. " + kept + Self.advice(phase: phase, error: error), detail: "\(phase): \(error)")
         } else if let saveError {
             message = Message(text: "Could not save this run. Check available storage and try again.", detail: saveError.localizedDescription)
@@ -272,6 +278,9 @@ final class Lab: ObservableObject {
         progress = nil
         stopping = false
         refresh()
+        // By name, because the same folder can have more than one URL.
+        showsEarlierResults = isSinglePrediction && (failure != nil || saveError != nil)
+            && session.map { $0.folder.lastPathComponent != folder.lastPathComponent } ?? false
     }
 
     /// What to do next. The original reason is shown separately.
@@ -319,7 +328,7 @@ struct LabView: View {
                         }
                     }
                 }
-                if let session = lab.session { ResultView(session: session) }
+                if let session = lab.session { ResultView(session: session, isEarlier: lab.showsEarlierResults) }
                 if !lab.earlier.isEmpty { EarlierView(sessions: lab.earlier) }
             }
             .navigationTitle(isSinglePrediction ? "Single-Prediction Comparison" : "ANE Transcription Comparison")
@@ -391,6 +400,7 @@ struct LabView: View {
 
 struct ResultView: View {
     let session: ResultStore.Session
+    let isEarlier: Bool
 
     private struct Row: Identifiable {
         let id: String
@@ -423,7 +433,7 @@ struct ResultView: View {
                 .accessibilityElement(children: .combine)
             }
         } header: {
-            Text("Results")
+            Text(isEarlier ? "Last Saved Comparison" : "Results")
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 if session.reports.values.contains(where: \.disturbed) {
