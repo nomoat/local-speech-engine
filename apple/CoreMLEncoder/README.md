@@ -2,7 +2,16 @@
 
 This runs the real 24-block streaming encoder through Core ML, to find out whether the Apple Neural Engine (ANE) suits it. It is not part of a product. The product SDK builds do not define `ASR_SEGMENT_EXPERIMENT` and contain none of this code.
 
-**Status: experiment only.** Verified on one M5 Pro Mac. There are no iPhone performance results, and energy was never measured.
+**Start with the [single-prediction encoder](State/README.md).** It is the recommended candidate: one Core ML prediction for each 160 ms, instead of the 25 described on this page. On one M5 Pro Mac it used about 65% less process CPU time than the product engine. This page has the 25-segment experiment, which came first, and the parts that both share.
+
+| | 25 segments, this page | [Single prediction](State/README.md) |
+|---|---|---|
+| Predictions for each 160 ms | 25 | 1 |
+| Attention and its history | CPU engine | Core ML |
+| Longest utterance | 48 s | 48 s, or 30 s for the recommended 800-row model |
+| Lab app | **ANE Speech**, the default build | **ANE Single**, a separate build |
+
+**Status: experiment only.** Verified on one M5 Pro Mac. There are no iPhone performance results, and energy was never measured. Both need the eight data files of the Impo trial. These are not the 320 MiB download of VoiceIME.
 
 | Commit | What was verified |
 |---|---|
@@ -10,8 +19,12 @@ This runs the real 24-block streaming encoder through Core ML, to find out wheth
 | `a39bcf9` | The small supplement: all files rebuilt without a difference, 90 of 90 fault cases refused |
 | `fc83c2c` | The shared runner gives the same text |
 | `1ec6866` | The [iPhone lab app](Lab/README.md) builds, and its flow works in a simulator |
+| `3caed17`, `73a8295` | The single-prediction encoder and its supplement. This page's encoder still gives the same text, and its supplement still restores byte for byte. |
+| `d1a482a` | Both builds of the lab app, and the display of the single-prediction build in a simulator |
 
-## Mac results at `d282c18`
+## Mac results of the 25 segments at `d282c18`
+
+Do not compare these with the numbers of the single-prediction encoder. They come from other days with another load. [Its page](State/README.md) has runs of both side by side.
 
 One 61.5 second Chinese recording in real time, two runs for each route, model loading excluded:
 
@@ -83,7 +96,7 @@ diff -r "$OUT/int4" "$OUT/restored"
 "$OUT/bin/coreml-asr" compile "$OUT/restored" "$OUT/restored-compiled"
 ```
 
-- For `--norm layer_norm` the supplement has 2.81 MiB. On the M5 Pro Mac, all 76 files were rebuilt without a difference in 0.3 s, with a footprint of 18.3 MiB. Both copies exist until compiling ends, about 389 MiB.
+- For `--norm layer_norm` the supplement has 2.81 MiB. On the M5 Pro Mac, all 76 files were rebuilt without a difference in 0.3 s, with a footprint of 18.3 MiB at `a39bcf9`. Since `73a8295` it holds one matrix at a time, about 8 MiB. Both copies exist until compiling ends, about 389 MiB.
 - `pack.py` reads an existing export, because each export has new identifiers. It accepts every variant with int4 weights. It stops if a matrix does not occur exactly once, or if the result exceeds 5 MiB.
 - `restore` checks the supplement, the eight data files and every rebuilt file. A failure removes its own temporary folder and leaves no output. It never replaces an existing folder.
 - The expected SHA-256 must come from something the app already trusts, such as a constant in the signed app. The digests inside the supplement detect damage only.
@@ -129,6 +142,6 @@ Report ANE use only if a trace shows it for these models.
 
 ## Next steps, depending on the results
 
-- **Predictions run on the ANE but 25 round trips cost too much:** move attention and its history into the model with Core ML state. That needs fixed history sizes and masks, and gives one prediction per group. [State](State/README.md) does this. On the Mac it used less CPU time than the segments and more Neural Engine time. The segments stay the default.
+- **Predictions run on the ANE but 25 round trips cost too much:** move attention and its history into the model with Core ML state. That needs fixed history sizes and masks, and gives one prediction per group. [State](State/README.md) does this. On the Mac it used less CPU time than the segments, and kept the Neural Engine busy for longer.
 - **The plan prefers the CPU:** use the listed operations to choose another variant.
 - **Text is worse than the CPU engine:** use `compare` to find the segment and variant that adds the error.
