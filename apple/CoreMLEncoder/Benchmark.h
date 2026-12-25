@@ -46,6 +46,7 @@ struct BenchmarkOptions {
 NSDictionary* runBenchmark(const BenchmarkOptions& options, const Samples& pcm);
 
 Samples readPCM(const std::string& path); // Headerless 16 kHz mono PCM16.
+double parseSeconds(const std::string& text); // Refuses anything but one finite number.
 Units parseUnits(const std::string& name);
 ModelHandle openModel(const std::string& folder);
 std::vector<std::string> dataSources(); // The files compiled into the library, as "name:sha256".

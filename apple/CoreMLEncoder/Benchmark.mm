@@ -79,6 +79,18 @@ Samples readPCM(const std::string& path) {
     return result;
 }
 
+double parseSeconds(const std::string& text) {
+    size_t used = 0;
+    double value = 0;
+    try {
+        value = std::stod(text, &used);
+    } catch (const std::exception&) {
+        used = 0;
+    }
+    require(used && used == text.size() && std::isfinite(value), "the seconds must be a finite number");
+    return value;
+}
+
 Units parseUnits(const std::string& name) {
     if (name == "cpu") return Units::cpuOnly;
     if (name == "ane") return Units::cpuAndNeuralEngine;

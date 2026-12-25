@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
                 return 0;
             }
             if ((args.size() == 5 || args.size() == 6) && args[0] == "compare")
-                return compare(args[1], args[2], parseUnits(args[3]), readPCM(args[4]), args.size() == 6 ? std::stod(args[5]) : 20);
+                return compare(args[1], args[2], parseUnits(args[3]), readPCM(args[4]), args.size() == 6 ? parseSeconds(args[5]) : 20);
             if ((args.size() == 6 || args.size() == 7) && args[0] == "run" && (args[5] == "realtime" || args[5] == "fast"))
                 return run({args[1], args[2], args[3], args[5] == "realtime",
                             args.size() == 7 ? std::clamp(std::stoi(args[6]), 1, 100) : 1, {}}, readPCM(args[4]));

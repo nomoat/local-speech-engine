@@ -142,9 +142,7 @@ struct Comparison final : asr::EncoderGroup {
 // Three utterances: the first half, everything, and the first half again. The
 // last one follows a longer one, so an old row that stays visible changes it.
 int compare(const std::vector<std::string>& args) {
-    const double wanted = args.size() > 5 ? std::stod(args[5]) : 20;
-    require(std::isfinite(wanted), "the seconds must be a finite number");
-    const double seconds = std::clamp(wanted, 2., 47.);
+    const double seconds = std::clamp(args.size() > 5 ? parseSeconds(args[5]) : 20., 2., 47.);
     const auto reset = parseReset(args.size() > 6 ? args[6] : "fresh");
     auto pcm = readPCM(args[4]);
     pcm.resize(std::min(pcm.size(), size_t(seconds * 16000)));
