@@ -24,6 +24,7 @@ void PackedLinear::embedding(int token, float* dst) const {
     }
 }
 
+#if !defined(__linux__) // linux/kernels.cpp has the x86-64 kernels.
 void TileProduct::loadNibbles(const float* const* x, int zero) {
     assert(in % 16 == 0 && in <= kMaxInput && (rows == 4 ? out % 16 : out % 32) == 0);
     kernel = activeKernel();
@@ -252,6 +253,8 @@ void TileProduct::run(int first, int last) const {
     else dispatch<HardwareDot>(first, last);
 }
 
+#endif
+
 void PackedLinear::vectors(const float* x, float* y, int rows, bool residual) const {
     assert(rows == 1 || (rows == 2 && inputScale));
     TileProduct product;
@@ -282,7 +285,11 @@ void PackedLinear::vectors(const float* x, float* y, int rows, bool residual) co
         product.shift[r] = zero * step;
     }
     product.loadNibbles(input, zero);
+#if defined(__linux__)
+    product.runParallel();
+#else
     product.run(0, product.tileCount());
+#endif
 }
 
 } // namespace asr

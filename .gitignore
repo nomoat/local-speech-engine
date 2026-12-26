@@ -14,6 +14,14 @@ node_modules/
 /live/asr-live
 /solution/asr-engine
 
+# Built by linux/build.sh and linux/client/build.sh, or written by linux/start.sh
+/linux/stream-worker
+/linux/libnet.so
+/linux/client/asr-remote
+/linux/.token
+/linux/.stdin
+build.*/
+
 # Local model assets. Keep weight files out of Git.
 /assets/model/*
 !/assets/model/README.md
