@@ -509,7 +509,14 @@ struct DictationTests {
     static func polishing(in home: URL) async throws {
         try check(Hotwords.parse("\u{5F20}\u{73CA}, \u{674E}\u{601D}\u{9F50}\n\u{5F20}\u{73CA}\u{FF1B}<b>\u{FF0C}  \r\n\u{5E94}\u{8BFA} ") == ["\u{5F20}\u{73CA}", "\u{674E}\u{601D}\u{9F50}", "\u{5E94}\u{8BFA}"], "hotword list")
         let many = Hotwords.parse((0..<80).map { "\u{540D}\u{5B57}\($0)" }.joined(separator: "\n"))
-        try check(many.count > 30 && many.joined(separator: "\u{3001}").unicodeScalars.count <= Hotwords.limit, "hotword limit")
+        try check(many.count == 80, "hotwords beyond 200 characters")
+        let prefix = String(repeating: "\u{5F20}", count: 1022)
+        let full = Hotwords.summary("\(prefix), A, A")
+        try check(full.words == [prefix, "A"] && full.used == 1024 && !full.truncated,
+                  "1024 characters including one separator and ignoring duplicates")
+        let overflow = Hotwords.summary("\(prefix), AB, C")
+        try check(overflow.words == [prefix] && overflow.used == 1022 && overflow.truncated,
+                  "stop before the first term that exceeds 1024 characters")
         let said = try expected(1)
         let pcm = try audio(1)
         var result = try await dictate(pcm, in: home, engine: FakeSecondPass(engine: engine, mode: "text:" + said + "\u{3002}"))

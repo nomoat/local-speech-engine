@@ -24,7 +24,7 @@ ffmpeg -loglevel error -i meeting.m4a -ac 1 -ar 16000 -f s16le - | live/asr-live
 | --- | --- |
 | `--text` | Print one final line per sentence. The default is a stream of JSON objects. |
 | `--no-second-pass` | Use only the voice detector and the streaming engine. |
-| `--hotword <word>` | Add a spelling hint. Repeat for multiple words. |
+| `--hotword <word>` | Add a second-pass spelling hint. Repeat for multiple terms, up to 1,024 characters in total including separators. |
 | `--second-pass-weights <directory>` | Select a folder containing the Metal shards and prompt tokens. |
 | `--second-pass <command>` | Supply a trusted replacement command that implements the [pipe protocol](../nonstream/README.md#pipe-protocol). |
 | `--second-pass-timeout <seconds>` | Limit the wait per sentence. The default is ten seconds. |

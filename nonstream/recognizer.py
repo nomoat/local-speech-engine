@@ -15,6 +15,7 @@ from .weights import Weights
 
 RATE = 16_000
 MAX_SAMPLES = 18_500 * (RATE // 1000)
+MAX_HOTWORD_CHARS = 1024  # Count separators, as in Voxt's Hotwords.limit.
 
 
 @dataclass(frozen=True)
@@ -117,8 +118,10 @@ class Recognizer:
         if isinstance(hotwords, str):
             hotwords = [hotwords]
         words = "\u3001".join(dict.fromkeys(w.strip() for w in hotwords if w.strip()))
-        if len(words) > 200 or any(c in words for c in "\n\r<>"):
-            raise ValueError("Supply up to 200 characters of plain hotwords")
+        if len(words) > MAX_HOTWORD_CHARS:
+            raise ValueError(f"Hotwords exceed {MAX_HOTWORD_CHARS} characters including separators")
+        if any(c in words for c in "\n\r<>"):
+            raise ValueError("Hotwords cannot contain line breaks or angle brackets")
         # Keep the model's fixed instruction tokens separate from user text.
         # Retokenize the short context prefix with the spelling hints so a
         # punctuation boundary cannot change the tokenization of a name.

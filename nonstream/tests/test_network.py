@@ -91,9 +91,16 @@ class NeuralTests(unittest.TestCase):
 
     def test_prompt(self):
         self.assertEqual(self.model._prompt("\u5f20\u73ca"), self.model._prompt(["\u5f20\u73ca", " \u5f20\u73ca "]))
-        for invalid in ("<audio>", "a\nb", "\u5f20" * 201):
+        for invalid in ("<audio>", "a\nb"):
             with self.assertRaises(ValueError):
                 self.model._prompt([invalid])
+
+    def test_hotword_limit(self):
+        prefix = "\u5f20" * 1022
+        self.assertEqual(self.model._prompt([prefix, " A ", "A"]),
+                         self.model._prompt(prefix + "\u3001A"))
+        with self.assertRaisesRegex(ValueError, "1024"):
+            self.model._prompt([prefix, "AB"])
 
     def test_context_file(self):
         import tempfile

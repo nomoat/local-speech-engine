@@ -5,14 +5,8 @@ struct PolishSettingsView: View {
     @AppStorage(AppPreferenceKey.hotwords) private var hotwords = ""
     @State private var installed = SecondPass.installed()
 
-    private var words: [String] { Hotwords.parse(hotwords) }
-    private var used: Int { words.joined(separator: "\u{3001}").unicodeScalars.count }
-    private var dropped: Bool {
-        hotwords.split(whereSeparator: { $0.isNewline || ",\u{FF0C}\u{3001};\u{FF1B}".contains($0) })
-            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count > words.count
-    }
-
     var body: some View {
+        let vocabulary = Hotwords.summary(hotwords)
         VStack(alignment: .leading, spacing: 16) {
             GroupBox {
                 VStack(alignment: .leading, spacing: 12) {
@@ -52,13 +46,14 @@ struct PolishSettingsView: View {
                     HStack {
                         Text("Enter names, places, or terms separated by commas or line breaks.")
                         Spacer()
-                        Text("\(used) / \(Hotwords.limit) characters")
-                            .foregroundStyle(dropped ? .orange : .secondary)
+                        Text("\(vocabulary.used) / \(Hotwords.limit) characters")
+                            .foregroundStyle(vocabulary.truncated ? .orange : .secondary)
                     }
                     .font(.caption).foregroundStyle(.secondary)
-                    Text(dropped ? "Voxt skips terms beyond the \(Hotwords.limit)-character limit."
-                                 : "Voxt uses these spellings as hints when the sound matches. It may choose another spelling.")
-                        .font(.caption).foregroundStyle(dropped ? .orange : .secondary)
+                    Text(vocabulary.truncated
+                         ? "Voxt stops at the first term that would exceed \(Hotwords.limit) characters."
+                         : "Voxt uses these spellings as hints when the sound matches. It may choose another spelling.")
+                        .font(.caption).foregroundStyle(vocabulary.truncated ? .orange : .secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)

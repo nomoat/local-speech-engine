@@ -43,7 +43,7 @@ The overlay does not take focus. It grows to about twelve lines and then scrolls
 
 ## Second pass
 
-In **Settings → Second Pass**, enter preferred names or terms under **Vocabulary**, one per line or separated by commas. The limit is 200 characters including separators. The recognizer uses a spelling only when it matches the audio. An incorrect hint can change the result.
+In **Settings → Second Pass**, enter preferred names or terms under **Vocabulary**, one per line or separated by commas. Voxt accepts up to **1,024 characters** after removing duplicates and trimming spaces. Each separator between terms counts as one character. Voxt stops before the first term that would exceed the limit. Put important names first. The recognizer uses these spellings as hints when they match the audio.
 
 After a pause of about two seconds, or when you stop, a [second recognizer](../../nonstream/) adds punctuation, formats numbers, and checks spellings. It replaces only the current sentence after confirming that the field still contains the live text. The corrected transcript remains in History if the field changed. The app keeps the live version if the second pass fails, takes longer than six seconds, or returns a very different amount of text. Turn off the second pass to use only the live version.
 

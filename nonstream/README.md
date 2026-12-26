@@ -34,7 +34,9 @@ The default output keeps the formatted form of an annotated number. `--spoken` k
 
 `--json` returns one record per file, including the joined text, raw model output and each segment's start and end sample. `--jsonl` writes each segment as it finishes. Its `input_index` starts at zero. Divide a sample index by 16,000 to get seconds. Each range includes its start and excludes its end. Segment boundaries do not identify individual word times.
 
-Repeat `--hotword` for several spellings. To find names in local notes, run `tools/bootstrap_assets.sh --context` and pass `--context-file names.txt`. The command reads up to 4,096 characters of that file. `--context-root` selects another [entity model directory](../docs/MODEL_CAPABILITIES.md#entity-extraction). Manual and extracted terms together can use 200 characters. The recognizer does not inspect the clipboard or active editor. A wrong hint can change a correct result.
+Repeat `--hotword` for several spellings. To find names in local notes, run `tools/bootstrap_assets.sh --context` and pass `--context-file names.txt`. The command reads up to 4,096 characters of that file. `--context-root` selects another [entity model directory](../docs/MODEL_CAPABILITIES.md#entity-extraction).
+
+Manual and extracted terms share a limit of **1,024 characters**. The recognizer trims whitespace, removes duplicate terms and counts one separator between terms. It rejects longer lists. The recognizer does not inspect the clipboard or active editor. A wrong hint can change a correct result.
 
 ## Python interface
 
