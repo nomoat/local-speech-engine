@@ -1,99 +1,156 @@
 import Darwin
 import Foundation
+import OSLog
 
+/// The recognizer of one dictation.
 protocol LiveRecognizing: AnyObject {
-    func push(_ pcm: Data) throws -> String
-    func finishUtterance() throws -> String
+    func push(_ pcm: Data) throws
+    /// No more audio follows. Waits at most `wait` seconds for the recognizer
+    /// to leave, then stops it. The whole text, or nil when the recognizer
+    /// failed: read the saved audio again. `early`: nobody waits for the
+    /// second pass, so the text of a recognizer that had to be stopped counts
+    /// when every utterance it began has ended.
+    func finish(wait: TimeInterval, early: Bool) -> String?
 }
 
-/// One isolated recognizer per dictation, including all its pauses. Only
-/// anonymous pipes carry PCM and UTF-8. No user audio paths in arguments.
-final class LocalSpeechStream: LiveRecognizing {
+/// One isolated asr-live process per dictation, including all its pauses.
+/// The process reports events as JSON lines: an utterance begins, its text
+/// grows, it ends, and its final text arrives. Only anonymous pipes carry
+/// PCM and UTF-8. No user audio paths in arguments.
+final class LocalSpeechStream: LiveRecognizing, @unchecked Sendable {
+    private struct Utterance {
+        var text = ""
+        var ended = false
+    }
+
     private let worker = Process()
     private let request: FileHandle
-    private let response: FileHandle
+    private let text: (String) -> Void
     private let timeout = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+    private let left = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var utterances: [Int: Utterance] = [:]
+    private var whole = ""
+    private var clean = false
+    private var stopped = false
 
-    init(executable: URL) throws {
+    init(executable: URL, arguments: [String], text: @escaping (String) -> Void) throws {
         let input = Pipe()
         let output = Pipe()
         request = input.fileHandleForWriting
-        response = output.fileHandleForReading
+        self.text = text
         // An engine crash must leave the recorder and its draft alive.
         guard fcntl(request.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
             throw DictationError.recognitionFailed
         }
         worker.executableURL = executable
-        worker.arguments = ["--stream"]
+        worker.arguments = arguments
         worker.environment = [:]
         worker.standardInput = input
         worker.standardOutput = output
         worker.standardError = FileHandle.nullDevice
-        timeout.setEventHandler { [weak worker] in
-            guard let worker, worker.isRunning else { return }
-            kill(worker.processIdentifier, SIGKILL)
-        }
+        timeout.setEventHandler { [weak self] in self?.stop() }
         timeout.activate()
         do { try worker.run() } catch {
             timeout.cancel()
             throw error
+        }
+        let events = output.fileHandleForReading
+        let process = worker, done = left
+        Thread.detachNewThread { [weak self] in
+            var buffer = Data()
+            while true {
+                let data = events.availableData
+                if data.isEmpty { break }
+                buffer.append(data)
+                while let end = buffer.firstIndex(of: 0x0A) {
+                    let line = buffer[buffer.startIndex..<end]
+                    buffer.removeSubrange(buffer.startIndex...end)
+                    self?.receive(Data(line))
+                }
+            }
+            process.waitUntilExit()
+            let complete = process.terminationReason == .exit && process.terminationStatus == 0
+            if let self {
+                self.lock.withLock { self.clean = complete }
+            }
+            done.signal()
         }
     }
 
     deinit {
         timeout.cancel()
         try? request.close()
-        try? response.close()
         if worker.isRunning { worker.terminate() }
     }
 
-    func push(_ pcm: Data) throws -> String {
-        guard !pcm.isEmpty, pcm.count.isMultiple(of: 2), pcm.count <= 640_000 else {
-            throw DictationError.unsupportedAudio
+    private func stop() {
+        lock.withLock {
+            guard worker.isRunning else { return }
+            stopped = true
+            kill(worker.processIdentifier, SIGKILL)
         }
-        return try exchange(pcm)
     }
 
-    func finishUtterance() throws -> String { try exchange(Data()) }
-
-    private func read(_ count: Int) throws -> Data {
-        var data = Data()
-        while data.count < count {
-            guard let next = try response.read(upToCount: count - data.count), !next.isEmpty else {
-                throw DictationError.recognitionFailed
+    private func receive(_ line: Data) {
+        guard let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+              let kind = event["event"] as? String, let id = event["sentence"] as? Int else { return }
+        let value = (event["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let update: String? = lock.withLock {
+            var utterance = utterances[id] ?? Utterance()
+            switch kind {
+            case "partial":
+                if !utterance.ended { utterance.text = value }
+            case "end", "final":
+                utterance.text = value
+                utterance.ended = true
+            default:
+                break
             }
-            data.append(next)
+            utterances[id] = utterance
+            let next = utterances.keys.sorted().reduce("") { Transcript.join($0, utterances[$1]?.text ?? "") }
+            guard next != whole else { return nil }
+            whole = next
+            return next
         }
-        return data
+        if kind == "final" {
+            // Which text an utterance kept, and how long after its end. Never the text.
+            let source = event["source"] as? String ?? "", reason = event["reason"] as? String ?? "none"
+            let ms = event["ms"] as? Int ?? -1
+            SecondPass.log.notice("utterance=final source=\(source, privacy: .public) reason=\(reason, privacy: .public) ms=\(ms, privacy: .public)")
+        }
+        if let update { text(update) }
     }
 
-    private func exchange(_ pcm: Data) throws -> String {
-        guard worker.isRunning else { throw DictationError.recognitionFailed }
+    func push(_ pcm: Data) throws {
+        guard !pcm.isEmpty else { return }
+        guard pcm.count.isMultiple(of: 2), pcm.count <= 640_000 else { throw DictationError.unsupportedAudio }
+        // The recognizer reads faster than a person speaks. A write that
+        // waits this long means it hangs.
         timeout.schedule(deadline: .now() + 6)
         defer { timeout.schedule(deadline: .distantFuture) }
-        var length = UInt32(pcm.count).littleEndian
-        var packet = withUnsafeBytes(of: &length) { Data($0) }
-        packet.append(pcm)
-        try request.write(contentsOf: packet)
-        let header = try read(4)
-        let size = header.withUnsafeBytes { Int(UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self))) }
-        guard size <= 1_048_576, let text = String(data: try read(size), encoding: .utf8) else {
-            throw DictationError.recognitionFailed
+        try request.write(contentsOf: pcm)
+    }
+
+    func finish(wait: TimeInterval, early: Bool) -> String? {
+        timeout.schedule(deadline: .now() + wait)
+        try? request.close()
+        left.wait()
+        timeout.schedule(deadline: .distantFuture)
+        return lock.withLock {
+            let ended = !utterances.values.contains { !$0.ended }
+            return clean || (early && stopped && ended) ? whole : nil
         }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
-/// Accessed on the inference queue only. The engine consumes audio as soon
-/// as it arrives. A sealed file is a checkpoint, or a fallback after a crash.
+/// Accessed on the inference queue only. The recognizer consumes audio as
+/// soon as it arrives. The saved audio is the fallback after a failure.
 final class StreamingTranscript: @unchecked Sendable {
     private let recognizer: SegmentRecognizing
     private let draft: DictationDraft
     private let preview: (String) -> Void
     private var stream: LiveRecognizing?
-    private var committed = ""
-    private var partial = ""
-    private var failed = false
 
     init(draft: DictationDraft, engine: SegmentRecognizing, preview: @escaping (String) -> Void) {
         self.draft = draft
@@ -102,44 +159,25 @@ final class StreamingTranscript: @unchecked Sendable {
     }
 
     func prepare() {
-        stream = try? recognizer.openStream()
+        stream = try? recognizer.openStream { [preview] text in
+            guard !text.isEmpty else { return }
+            DispatchQueue.main.async { preview(text) }
+        }
     }
 
     func append(_ data: Data) {
-        guard let stream else { return }
-        do {
-            let update = try stream.push(data)
-            if !failed && update != partial {
-                partial = update
-                publish(Transcript.join(committed, update))
-            }
-        } catch {
-            self.stream = nil
-        }
+        // A recognizer that is gone answers every write with an error.
+        try? stream?.push(data)
     }
 
-    func seal(_ file: URL) {
-        let final: String?
-        if let stream, let result = try? stream.finishUtterance() {
-            final = result
-            // If persistence fails, keep the original PCM for recovery.
-            do { try draft.save(result, for: file) } catch { failed = true }
-        } else {
-            stream = nil
-            final = try? draft.process(file, with: recognizer)
-            prepare()
+    /// The text of the dictation. After a failure of the recognizer, the
+    /// saved audio is read again, which gives the streaming text only.
+    func finish(seconds: Double, wait: TimeInterval, early: Bool) -> Transcript? {
+        let live = stream?.finish(wait: wait, early: early)
+        stream = nil
+        if let live {
+            return Transcript(id: draft.id, createdAt: draft.createdAt, text: live, duration: seconds, missing: 0)
         }
-        if let final {
-            committed = Transcript.join(committed, final)
-            if !failed && final != partial { publish(committed) }
-        } else {
-            failed = true
-        }
-        partial = ""
-    }
-
-    private func publish(_ text: String) {
-        guard !text.isEmpty else { return }
-        DispatchQueue.main.async { [preview] in preview(text) }
+        return try? draft.collect(retrying: recognizer)
     }
 }

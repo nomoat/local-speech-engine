@@ -4,7 +4,7 @@ cd "$(dirname "$0")/../.."
 v="$PWD/macos/Voxt"
 out="$PWD/build.voxt"
 app="$out/Voxt Local.app"
-helper="$app/Contents/Helpers/asr-engine"
+helper="$app/Contents/Helpers/asr-live"
 [[ -x "$helper" ]] || { echo 'Build first with macos/Voxt/build.sh' >&2; exit 1; }
 codesign --verify --deep --strict "$app"
 "$v/Tests/signing.sh"
@@ -13,7 +13,7 @@ VOXT_CHECK_NETWORK=1 "$helper"
 second="$app/Contents/Resources/SecondPass"
 VOXT_CHECK_NETWORK=1 "$second/python/bin/voxt-second-pass" -I -B "$second/nonstream/serve.py"
 for sample in assets/samples/public_0*.pcm; do
-    "$helper" "$sample" | cmp - <(python3 -c 'import json, sys; print(json.load(sys.stdin))' < "$(dirname "$sample")/$(basename "$sample" .pcm).expected.json")
+    "$helper" --text --no-second-pass "$sample" | cmp - <(python3 -c 'import json, sys; print(json.load(sys.stdin))' < "$(dirname "$sample")/$(basename "$sample" .pcm).expected.json")
 done
 echo 'PASS  signatures, IPv4/IPv6 network denials in all three processes, 3 PCM reference files'
 # A spoken name for the hotword test, from a system voice when this Mac has it.

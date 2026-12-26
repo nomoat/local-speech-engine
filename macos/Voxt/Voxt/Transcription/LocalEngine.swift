@@ -5,35 +5,55 @@ enum DictationError: Error {
 }
 
 protocol SegmentRecognizing {
+    /// The text of one saved piece of a recording.
     func recognize(_ pcm: URL) throws -> String
-    func openStream() throws -> LiveRecognizing?
+    /// The recognizer of one dictation. `text` receives the whole text so far,
+    /// on any thread.
+    func openStream(text: @escaping (String) -> Void) throws -> LiveRecognizing?
 }
 
 extension SegmentRecognizing {
-    func openStream() throws -> LiveRecognizing? { nil }
+    func openStream(text: @escaping (String) -> Void) throws -> LiveRecognizing? { nil }
 }
 
-/// The only recognizer. A separate process isolates failures from the recorder.
+/// The only recognizer: asr-live. It finds the utterances with the voice
+/// detector, writes their text with the streaming model, and gives each
+/// utterance its final text from the second pass. A separate process
+/// isolates failures from the recorder.
 struct LocalEngine: SegmentRecognizing {
+    /// How long an utterance waits for the second pass.
+    static let polishWait: TimeInterval = 6
+
     let executable: URL
+    /// The folder of the second-pass weights. Nil: keep the streaming text.
+    var weights: URL?
+    var hotwords: [String] = []
 
     init(bundle: Bundle = .main) {
-        executable = bundle.bundleURL.appendingPathComponent("Contents/Helpers/asr-engine")
+        executable = bundle.bundleURL.appendingPathComponent("Contents/Helpers/asr-live")
     }
 
     init(executable: URL) { self.executable = executable }
 
-    func openStream() throws -> LiveRecognizing? {
-        try LocalSpeechStream(executable: executable)
+    func openStream(text: @escaping (String) -> Void) throws -> LiveRecognizing? {
+        var arguments = ["--second-pass-timeout", String(Int(Self.polishWait))]
+        if let weights {
+            arguments += ["--second-pass-weights", weights.path]
+            for word in hotwords { arguments += ["--hotword", word] }
+        } else {
+            arguments.append("--no-second-pass")
+        }
+        return try LocalSpeechStream(executable: executable, arguments: arguments, text: text)
     }
 
+    /// Saved audio after a failure or a crash. The streaming text only.
     func recognize(_ pcm: URL) throws -> String {
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw DictationError.missingEngine
         }
         let process = Process()
         process.executableURL = executable
-        process.arguments = [pcm.path]
+        process.arguments = ["--text", "--no-second-pass", pcm.path]
         process.environment = [:]
         let output = Pipe()
         process.standardOutput = output
@@ -52,6 +72,9 @@ struct LocalEngine: SegmentRecognizing {
               let result = String(data: bytes, encoding: .utf8) else {
             throw DictationError.recognitionFailed
         }
-        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+        // One line for each utterance.
+        return result.split(whereSeparator: \.isNewline).reduce("") {
+            Transcript.join($0, $1.trimmingCharacters(in: .whitespaces))
+        }
     }
 }

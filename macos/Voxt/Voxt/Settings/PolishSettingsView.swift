@@ -16,10 +16,10 @@ struct PolishSettingsView: View {
         VStack(alignment: .leading, spacing: 16) {
             GroupBox {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Final Review").font(.headline)
-                    Toggle("Run a Second Pass After Dictation", isOn: $enabled)
+                    Text("Sentence Review").font(.headline)
+                    Toggle("Run a Second Pass After Each Sentence", isOn: $enabled)
                         .disabled(!installed)
-                    Text("When you finish, Voxt transcribes the recording again on this Mac. It adds punctuation, formats numbers, and corrects similar-sounding words. This usually takes less than a second.")
+                    Text("After a two-second pause or when you stop, Voxt transcribes the last sentence again on this Mac. It adds punctuation, formats numbers, and corrects similar-sounding words. This usually takes less than a second.")
                         .font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Text("Second Pass").foregroundStyle(.secondary)

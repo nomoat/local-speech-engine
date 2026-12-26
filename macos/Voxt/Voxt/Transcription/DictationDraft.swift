@@ -43,10 +43,6 @@ struct Transcript {
     let text: String
     let duration: TimeInterval
     let missing: Int
-
-    func with(text: String) -> Transcript {
-        Transcript(id: id, createdAt: createdAt, text: text, duration: duration, missing: missing)
-    }
 }
 
 /// One directory per session, including the unsealed tail of a live recording.

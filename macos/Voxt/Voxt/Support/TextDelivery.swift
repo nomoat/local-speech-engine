@@ -12,9 +12,9 @@ final class TextDelivery {
 
     /// Never read or replace the user's existing text. A streaming update
     /// may only append to our last insertion, at the expected UTF-16 offset.
-    /// A cancel may take that insertion back, and the end of a dictation may
-    /// exchange it for the second-pass text, after a check that the text
-    /// before the caret is exactly what this session sent.
+    /// A cancel may take that insertion back, and the second pass may
+    /// exchange the end of it when an utterance gets its final text, after a
+    /// check that the text before the caret is exactly what this session sent.
     /// Some applications answer success to a write and ignore it. A write
     /// counts only when the caret moved by exactly its length.
     struct InlineInsertion {
@@ -64,12 +64,20 @@ final class TextDelivery {
         @MainActor
         mutating func retract(from field: AXUIElement) -> Bool { replace(with: "", in: field) }
 
-        /// Exchange what this session typed for `text`. False leaves the
-        /// typed text as it is, or reports a write that the field did not
-        /// confirm.
+        /// Exchange what this session typed for `text`. Only the part after
+        /// their common start is written, so the final text of the latest
+        /// utterance leaves the earlier ones alone. False leaves the typed
+        /// text as it is, or reports a write that the field did not confirm.
         @MainActor
         mutating func replace(with text: String, in field: AXUIElement) -> Bool {
-            let length = sent.utf16.count
+            let same = zip(sent.unicodeScalars, text.unicodeScalars).prefix { $0 == $1 }.count
+            func rest(_ whole: String) -> String {
+                var view = String.UnicodeScalarView()
+                view.append(contentsOf: whole.unicodeScalars.dropFirst(same))
+                return String(view)
+            }
+            let old = rest(sent), new = rest(text)
+            let length = old.utf16.count
             guard length > 0, caret >= length, Self.offset(field) == caret else { return false }
             func select(_ location: Int, _ length: Int) -> Bool {
                 var range = CFRange(location: location, length: length)
@@ -80,12 +88,12 @@ final class TextDelivery {
             guard select(caret - length, length) else { return false }
             var selected: CFTypeRef?
             guard AXUIElementCopyAttributeValue(field, kAXSelectedTextAttribute as CFString,
-                                                &selected) == .success, selected as? String == sent,
-                  TextDelivery.replaceSelection(field, text: text) == .success else {
+                                                &selected) == .success, selected as? String == old,
+                  TextDelivery.replaceSelection(field, text: new) == .success else {
                 _ = select(caret, 0)
                 return false
             }
-            caret += text.utf16.count - length
+            caret += new.utf16.count - length
             sent = text
             return Self.offset(field) == caret
         }
@@ -128,6 +136,12 @@ final class TextDelivery {
         guard let original, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
               let field = Self.focusedInput(), CFEqual(original, field), valid(field) else {
             moved = true
+            return
+        }
+        if let sent = insertion?.sent, !text.utf8.starts(with: sent.utf8) {
+            // An utterance got its final text, and its streaming text is
+            // already in the field.
+            if insertion?.replace(with: text, in: field) != true { moved = true }
             return
         }
         switch insertion?.append(text, to: field) {

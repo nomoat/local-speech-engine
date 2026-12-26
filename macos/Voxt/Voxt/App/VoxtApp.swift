@@ -67,7 +67,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Int((ProcessInfo.processInfo.systemUptime - time) * 1000)
     }
     private var transcriber: LocalTranscriber?
-    private let secondPass = SecondPassEngine()
     private var destination: TextDelivery?
     private var requestID: UUID?
     private var hideTask: DispatchWorkItem?
@@ -264,10 +263,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         do {
             let draft = try DictationDraft.start()
             let settings = UserDefaults.standard
-            let polish = settings.bool(forKey: AppPreferenceKey.secondPass)
-                ? secondPass?.begin(hotwords: Hotwords.parse(settings.string(forKey: AppPreferenceKey.hotwords) ?? ""))
-                : nil
-            let recorder = LocalTranscriber(draft: draft, polish: polish)
+            var engine = LocalEngine()
+            if settings.bool(forKey: AppPreferenceKey.secondPass), SecondPass.installed() {
+                engine.weights = SecondPass.weights
+                engine.hotwords = Hotwords.parse(settings.string(forKey: AppPreferenceKey.hotwords) ?? "")
+            }
+            let recorder = LocalTranscriber(draft: draft, recognizer: engine)
             transcriber = recorder
             phase = .recording
             let preferred = UserDefaults.standard.string(forKey: AppPreferenceKey.selectedInputDeviceUID) ?? ""

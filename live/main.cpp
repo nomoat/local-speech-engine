@@ -51,9 +51,13 @@ constexpr size_t kLookback = (48 + 20) * kHop;
 // speech, and at 47 seconds in any case.
 constexpr size_t kLong = 30 * asr::kRate, kLongest = 47 * asr::kRate;
 constexpr int kShortPause = 20;
+// The tail window uses 10 speech scores in a row. A short
+// word just before the end of the input has not filled the onset window yet.
+constexpr int kTail = 10;
 constexpr char kDetectorDigest[] = "c00d039c310db7861994268c8349486d2a872ad5751376a959b75f3c3899b4b9";
 
-fs::path repository() {
+// The repository. In the Voxt Local build: the Contents folder of the application.
+fs::path home() {
     uint32_t n = 0;
     _NSGetExecutablePath(nullptr, &n);
     std::vector<char> name(n);
@@ -61,12 +65,29 @@ fs::path repository() {
     return fs::canonical(name.data()).parent_path().parent_path();
 }
 
+#ifdef VOXT_LOCAL
+// The application gives its helper no environment. Every file is in the bundle.
+asr::Model::ShardDirectory modelDirectory(const fs::path& root) { return {root / "Resources/cpu"}; }
+fs::path detectorPath(const fs::path& root) { return root / "Resources/vad/model.safetensors"; }
+std::vector<std::string> recognizer(const fs::path& root) {
+    const auto folder = root / "Resources/SecondPass";
+    return {(folder / "python/bin/voxt-second-pass").string(), "-I", "-B", (folder / "nonstream/serve.py").string()};
+}
+#else
 fs::path modelDirectory(const fs::path& root) {
     if (auto* model = std::getenv("ASR_MODEL"); model && *model) return model;
     if (auto* assets = std::getenv("ASR_ASSETS"); assets && *assets)
         return fs::path(assets) / "model";
     return root / "assets/model";
 }
+fs::path detectorPath(const fs::path& root) {
+    if (auto* file = std::getenv("ASR_VAD_WEIGHTS"); file && *file) return file;
+    return root / "vad/weights/model.safetensors";
+}
+std::vector<std::string> recognizer(const fs::path& root) {
+    return {(root / "nonstream/.venv/bin/python").string(), "-P", (root / "nonstream/serve.py").string()};
+}
+#endif
 
 // vad.cpp reads tensors at fixed offsets, so accept only the file it was written for.
 std::shared_ptr<const uint8_t> detectorWeights(const fs::path& file) {
@@ -127,12 +148,6 @@ std::string jsonText(std::string_view text) {
         }
     }
     return out + '"';
-}
-
-std::string shellQuoted(const std::string& text) {
-    std::string out = "'";
-    for (char c : text) out += c == '\'' ? std::string("'\\''") : std::string(1, c);
-    return out + "'";
 }
 
 // One answer of the second pass: a JSON object on one line.
@@ -296,7 +311,7 @@ bool comparable(std::string_view streaming, std::string_view polished) {
 // nonstream/serve.py as a child process. Only anonymous pipes carry audio and
 // text. Nothing here blocks: frames wait in a buffer until the pipe takes them.
 class SecondPass {
-    std::string command;
+    std::vector<std::string> command; // The program and its arguments.
     pid_t pid = -1;
     int in = -1, out = -1;
     std::string outbound, inbound;
@@ -317,7 +332,7 @@ public:
     bool usable; // False once it failed before it was ready.
     Clock::time_point started;
 
-    explicit SecondPass(std::string shell) : command(std::move(shell)), usable(!command.empty()) {}
+    explicit SecondPass(std::vector<std::string> program) : command(std::move(program)), usable(!command.empty()) {}
     ~SecondPass() { stop(false); }
 
     bool alive() const { return pid > 0; }
@@ -334,9 +349,10 @@ public:
         posix_spawn_file_actions_adddup2(&actions, request[0], 0);
         posix_spawn_file_actions_adddup2(&actions, reply[1], 1);
         for (int fd : {request[0], request[1], reply[0], reply[1]}) posix_spawn_file_actions_addclose(&actions, fd);
-        std::string script = "exec " + command;
-        char* arguments[] = {const_cast<char*>("/bin/sh"), const_cast<char*>("-c"), script.data(), nullptr};
-        int error = posix_spawn(&pid, "/bin/sh", &actions, nullptr, arguments, environ);
+        std::vector<char*> arguments;
+        for (auto& argument : command) arguments.push_back(argument.data());
+        arguments.push_back(nullptr);
+        int error = posix_spawn(&pid, arguments[0], &actions, nullptr, arguments.data(), environ);
         posix_spawn_file_actions_destroy(&actions);
         ::close(request[0]);
         ::close(reply[1]);
@@ -420,7 +436,7 @@ public:
 
 struct Options {
     std::vector<std::string> hotwords;
-    std::string secondPass;
+    std::string secondPass, weights;
     bool useSecondPass = true, plain = false;
     double timeout = 10;
     std::string input = "-";
@@ -445,9 +461,10 @@ class Driver {
     std::deque<Waiting> waiting;
     Clock::time_point lastAnswer = Clock::now();
     size_t position = 0, begun = 0;
+    size_t heard = 0; // Where the tail window last found speech outside an utterance.
     long sentence = 0;
     bool speaking = false, polishing = false;
-    int quiet = 0; // Scores without speech in a row.
+    int quiet = 0, voiced = 0; // Scores without speech and with speech in a row.
 
     static double seconds(size_t samples) { return double(samples) / asr::kRate; }
 
@@ -580,11 +597,10 @@ class Driver {
     }
 
     // The child works on one utterance at a time, so the clock of the first
-    // one in line starts when the one before it was answered. A child that is
-    // still loading its model gets 20 seconds more.
+    // one in line starts when the one before it was answered.
     Clock::time_point deadline() const {
         auto from = std::max(waiting.front().ended, worker.ready ? lastAnswer : worker.started);
-        return from + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(options.timeout + (worker.ready ? 0 : 20)));
+        return from + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(options.timeout));
     }
 
     void serve() {
@@ -602,6 +618,23 @@ class Driver {
         }
     }
 
+    // Starts an utterance with the audio just before this point.
+    void openUtterance() {
+        size_t count = std::min(recent.size(), kLookback);
+        begin({recent.data() + recent.size() - count, count});
+        recent.clear();
+        heard = 0;
+    }
+
+    // The input ended. Speech in the last moments still becomes an utterance.
+    void closeInput() {
+        if (!speaking && heard && position - heard < kLookback) {
+            decisions = {};
+            openUtterance();
+        }
+        if (speaking) end("eof");
+    }
+
     void process(std::span<const int16_t> samples) {
         for (int16_t sample : samples) {
             hop.push_back(sample);
@@ -613,6 +646,7 @@ class Driver {
             for (float score : scores) {
                 changed |= decisions.push(score);
                 quiet = score < .5f ? quiet + 1 : 0;
+                voiced = score < .5f ? 0 : voiced + 1;
             }
             if (speaking) {
                 feed(hop);
@@ -627,18 +661,16 @@ class Driver {
             } else {
                 recent.insert(recent.end(), hop.begin(), hop.end());
                 if (recent.size() > 2 * kLookback) recent.erase(recent.begin(), recent.end() - kLookback);
-                if (changed && decisions.active) {
-                    size_t count = std::min(recent.size(), kLookback);
-                    begin({recent.data() + recent.size() - count, count});
-                    recent.clear();
-                }
+                if (voiced >= kTail) heard = position;
+                if (changed && decisions.active) openUtterance();
             }
             hop.clear();
         }
     }
 
 public:
-    Driver(const Options& o, const asr::Model& model, std::shared_ptr<const uint8_t> weights, std::string command)
+    Driver(const Options& o, const asr::Model& model, std::shared_ptr<const uint8_t> weights,
+           std::vector<std::string> command)
         : options(o), detector(std::move(weights)), stream(model), worker(std::move(command)) {
         for (auto& word : options.hotwords) words += (words.empty() ? "" : ",") + jsonText(word);
         worker.start();
@@ -676,7 +708,7 @@ public:
                 if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
                 if (n <= 0) {
                     open = false;
-                    if (speaking) end("eof");
+                    closeInput();
                 } else {
                     size_t total = held + size_t(n);
                     process({block.data(), total / 2});
@@ -692,7 +724,8 @@ public:
 
 [[noreturn]] void usage() {
     std::fputs("usage: asr-live [--hotword <word>]... [--text] [--no-second-pass]\n"
-               "                [--second-pass <command>] [--second-pass-timeout <seconds>] [input.pcm | -]\n"
+               "                [--second-pass-weights <folder>] [--second-pass <command>]\n"
+               "                [--second-pass-timeout <seconds>] [input.pcm | -]\n"
                "Reads headerless 16 kHz mono signed 16-bit little-endian PCM, from stdin by default.\n",
                stderr);
     std::exit(2);
@@ -713,6 +746,7 @@ int main(int argc, char** argv) {
         else if (argument == "--text") options.plain = true;
         else if (argument == "--no-second-pass") options.useSecondPass = false;
         else if (argument == "--second-pass") options.secondPass = value();
+        else if (argument == "--second-pass-weights") options.weights = value();
         else if (argument == "--second-pass-timeout") options.timeout = std::atof(value().c_str());
         else if (argument == "-" || !argument.starts_with("-")) {
             if (named) usage();
@@ -723,23 +757,24 @@ int main(int argc, char** argv) {
     if (!(options.timeout > 0)) usage();
     try {
         signal(SIGPIPE, SIG_IGN);
-        const auto root = repository();
-        std::string command;
+        const auto root = home();
+        std::vector<std::string> command;
         if (options.useSecondPass) {
-            command = options.secondPass;
-            const auto python = root / "nonstream/.venv/bin/python", script = root / "nonstream/serve.py";
-            if (command.empty() && fs::exists(python) && fs::exists(script))
-                command = shellQuoted(python.string()) + " -P " + shellQuoted(script.string());
-            if (command.empty())
+            if (!options.secondPass.empty()) {
+                command = {"/bin/sh", "-c", "exec " + options.secondPass};
+            } else if (command = recognizer(root); !fs::exists(command.front()) || !fs::exists(command.back())) {
+                command.clear();
                 std::fputs("asr-live: no second pass here (run nonstream/setup.sh). Keeping the streaming text.\n", stderr);
+            } else if (!options.weights.empty()) {
+                command.insert(command.end(), {"--weights", options.weights});
+            }
             setenv("HF_HUB_OFFLINE", "1", 1);
             setenv("TOKENIZERS_PARALLELISM", "false", 1);
         }
         int input = 0;
         if (options.input != "-" && (input = open(options.input.c_str(), O_RDONLY | O_CLOEXEC)) < 0)
             throw std::runtime_error("cannot open input: " + options.input);
-        auto weights = detectorWeights(std::getenv("ASR_VAD_WEIGHTS") ? fs::path(std::getenv("ASR_VAD_WEIGHTS"))
-                                                                      : root / "vad/weights/model.safetensors");
+        auto weights = detectorWeights(detectorPath(root));
         asr::Model model(modelDirectory(root));
         return Driver(options, model, std::move(weights), std::move(command)).run(input);
     } catch (const std::exception& e) {

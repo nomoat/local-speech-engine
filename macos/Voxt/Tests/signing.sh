@@ -10,7 +10,7 @@ check="$PWD/macos/Voxt/check-update.sh"
 stub="$stage/Voxt Local.app"
 mkdir -p "$stub/Contents/MacOS"
 cp "$app/Contents/Info.plist" "$stub/Contents/"
-cp "$app/Contents/Helpers/asr-engine" "$stub/Contents/MacOS/Voxt Local"
+cp "$app/Contents/Helpers/asr-live" "$stub/Contents/MacOS/Voxt Local"
 codesign --force --sign - --timestamp=none "$stub" 2>"$stage/sign.log"
 codesign --verify --deep --strict "$stub"
 if "$check" "$stub" "$app" >"$stage/check.log" 2>&1; then

@@ -18,19 +18,17 @@ final class CountingEngine: SegmentRecognizing {
     func recognize(_ pcm: URL) throws -> String { calls += 1; return try engine.recognize(pcm) }
 }
 
-/// The first worker deliberately dies. Subsequent checkpoints must return
-/// to streaming without losing the PCM captured before the crash.
-final class CrashOnce: SegmentRecognizing {
+/// The recognizer of the dictation deliberately dies. The saved audio must
+/// give the whole text.
+final class DyingRecognizer: SegmentRecognizing {
     private let engine: LocalEngine
     var streams = 0
     var recoveries = 0
     init(_ engine: LocalEngine) { self.engine = engine }
-    func openStream() throws -> LiveRecognizing? {
+    func openStream(text: @escaping (String) -> Void) throws -> LiveRecognizing? {
         streams += 1
-        if streams == 1 {
-            return try LocalSpeechStream(executable: URL(fileURLWithPath: CommandLine.arguments[0]))
-        }
-        return try engine.openStream()
+        return try LocalSpeechStream(executable: URL(fileURLWithPath: CommandLine.arguments[0]),
+                                     arguments: ["--die"], text: text)
     }
     func recognize(_ pcm: URL) throws -> String {
         recoveries += 1
@@ -38,18 +36,18 @@ final class CrashOnce: SegmentRecognizing {
     }
 }
 
-/// Stands in for the second-pass recognizer.
-final class FakePolish: PolishSession {
-    private let lock = NSLock()
-    private let text: String?
-    private(set) var bytes = 0
-    private(set) var ended = false
-    private(set) var canceled = false
-    init(_ text: String?) { self.text = text }
-    func append(_ pcm: Data) { lock.withLock { bytes += pcm.count } }
-    func end() { lock.withLock { ended = true } }
-    func result(timeout: TimeInterval) -> String? { text }
-    func cancel() { lock.withLock { canceled = true } }
+/// The real recognizer with a second pass that the test program plays:
+/// `text:<answer>`, `die` or `hang`.
+struct FakeSecondPass: SegmentRecognizing {
+    let engine: LocalEngine
+    let mode: String
+    func recognize(_ pcm: URL) throws -> String { try engine.recognize(pcm) }
+    func openStream(text: @escaping (String) -> Void) throws -> LiveRecognizing? {
+        // The recognizer runs this line in a shell.
+        let command = "'\(CommandLine.arguments[0])' --second-pass-fake '\(mode)'"
+        return try LocalSpeechStream(executable: engine.executable,
+                                     arguments: ["--second-pass-timeout", "1", "--second-pass", command], text: text)
+    }
 }
 
 /// Drive the same recording lifecycle without asking for microphone access.
@@ -413,21 +411,25 @@ struct DictationTests {
     @MainActor
     static func workerFailure(in home: URL) throws {
         let draft = try DictationDraft.start(in: home)
-        let service = CrashOnce(engine)
+        let service = DyingRecognizer(engine)
         let runner = StreamingTranscript(draft: draft, engine: service, preview: { _ in })
         runner.prepare()
-        let writer = PCMWriter(draft: draft, samplesReady: runner.append, sealed: runner.seal)
+        let writer = PCMWriter(draft: draft, samplesReady: runner.append, sealed: { _ in })
+        var bytes = 0
         for index in 1...2 {
             let pcm = try audio(index)
             try writer.append(pcm.prefix(640))
             try writer.append(pcm.dropFirst(640))
             try writer.seal()
+            bytes += pcm.count
         }
-        let result = try draft.collect()
-        try check(service.streams == 2 && service.recoveries == 1 && result.missing == 0,
-                  "restart only the crashed helper")
+        guard let result = runner.finish(seconds: Double(bytes) / 32_000, wait: 5, early: false) else {
+            throw CheckFailed(description: "no text after the recognizer died")
+        }
+        try check(service.streams == 1 && service.recoveries == 2 && result.missing == 0,
+                  "read the saved audio again")
         try check(try result.text == expected(1) + expected(2), "worker failure recovered")
-        print("PASS  SIGKILL streaming worker mid-input, exact checkpoint recovery, next utterance live")
+        print("PASS  SIGKILL recognizer mid-input, the saved audio gives the whole text")
     }
 
     @MainActor
@@ -476,11 +478,12 @@ struct DictationTests {
 
     /// One whole dictation from PCM, without the microphone.
     @MainActor
-    static func dictate(_ pcm: Data, in home: URL, polish: PolishSession?, wanted: Bool = true) async throws -> Transcript {
+    static func dictate(_ pcm: Data, in home: URL, engine: SegmentRecognizing = engine,
+                        wanted: Bool = true) async throws -> Transcript {
         let draft = try DictationDraft.start(in: home)
         let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: false)!
         var failed = false
-        let stream = RecordingStream(draft: draft, engine: engine, polish: polish, level: { _, _ in },
+        let stream = RecordingStream(draft: draft, engine: engine, level: { _, _ in },
                                      preview: { _ in }, failure: { failed = true })
         let receive = stream.receiver()
         var offset = 0
@@ -508,59 +511,21 @@ struct DictationTests {
         let many = Hotwords.parse((0..<80).map { "\u{540D}\u{5B57}\($0)" }.joined(separator: "\n"))
         try check(many.count > 30 && many.joined(separator: "\u{3001}").unicodeScalars.count <= Hotwords.limit, "hotword limit")
         let said = try expected(1)
-        try check(SecondPass.accepts(said + "\u{3002}", for: said) && SecondPass.accepts("\u{589E}\u{957F}\u{4E86}50%\u{3002}", for: "\u{589E}\u{957F}\u{4E86}\u{767E}\u{5206}\u{4E4B}\u{4E94}\u{5341}") &&
-                  !SecondPass.accepts("", for: said) && !SecondPass.accepts("\u{597D}", for: said) &&
-                  !SecondPass.accepts(String(repeating: said, count: 4), for: said) &&
-                  !SecondPass.accepts(said, for: ""), "length guard")
         let pcm = try audio(1)
-        let good = FakePolish(said + "\u{3002}")
-        var result = try await dictate(pcm, in: home, polish: good)
-        try check(result.text == said + "\u{3002}" && abs(good.bytes - pcm.count) <= 640 && good.ended && !good.canceled,
-                  "the second-pass text replaces the streaming text")
-        for (reply, name) in [(nil as String?, "no answer"), ("\u{597D}", "an answer that lost the speech")] {
-            let fake = FakePolish(reply)
-            result = try await dictate(pcm, in: home, polish: fake)
-            try check(result.text == said && fake.ended && fake.canceled, name)
-        }
-        let unused = FakePolish(said + "\u{3002}")
-        result = try await dictate(pcm, in: home, polish: unused, wanted: false)
-        try check(result.text == said && unused.canceled && !unused.ended, "a canceled dictation")
-        print("PASS  second-pass text replaces the streaming text; no answer, a lost answer and a cancel keep it")
-    }
-
-    /// The test program plays a recognizer that dies or never answers.
-    @MainActor
-    static func polishFailures(in home: URL) async throws {
-        let weights = home.appendingPathComponent("weights")
-        try manager.createDirectory(at: weights, withIntermediateDirectories: true)
-        for i in 0..<16 {
-            manager.createFile(atPath: weights.appendingPathComponent("1_0_0_0_\(i).metal.weight").path, contents: nil)
-        }
-        let me = URL(fileURLWithPath: CommandLine.arguments[0])
+        var result = try await dictate(pcm, in: home, engine: FakeSecondPass(engine: engine, mode: "text:" + said + "\u{3002}"))
+        try check(result.text == said + "\u{3002}", "the second-pass text replaces the streaming text")
+        result = try await dictate(pcm, in: home, engine: FakeSecondPass(engine: engine, mode: "text:\u{597D}"))
+        try check(result.text == said, "an answer that lost the speech")
         let clock = ProcessInfo.processInfo
-        let pcm = try audio(1)
-        let dying = SecondPassEngine(python: me, script: URL(fileURLWithPath: "--die"), weights: weights, idle: 60)
-        guard let lost = dying.begin(hotwords: []) else { throw CheckFailed(description: "start a recognizer") }
-        var began = clock.systemUptime
-        let result = try await dictate(pcm, in: home, polish: lost)
-        try check(try result.text == expected(1) && clock.systemUptime - began < 3 && dying.processIdentifier == nil,
-                  "a recognizer that died costs no text and no wait")
-        let silent = SecondPassEngine(python: me, script: URL(fileURLWithPath: "--hang"), weights: weights, idle: 60)
-        guard let stuck = silent.begin(hotwords: []), let pid = silent.processIdentifier else {
-            throw CheckFailed(description: "start a recognizer")
+        for mode in ["die", "hang"] {
+            let began = clock.systemUptime
+            result = try await dictate(pcm, in: home, engine: FakeSecondPass(engine: engine, mode: mode))
+            try check(result.text == said && clock.systemUptime - began < 4,
+                      "a second pass that could only \(mode) costs no text and little time")
         }
-        stuck.append(pcm)
-        began = clock.systemUptime
-        try check(stuck.result(timeout: 0.4) == nil && clock.systemUptime - began < 1.5, "a stuck recognizer answers nothing")
-        try await Task.sleep(nanoseconds: 300_000_000)
-        try check(kill(pid, 0) != 0 && silent.processIdentifier == nil, "a stuck recognizer is stopped")
-        guard let next = silent.begin(hotwords: []), let second = silent.processIdentifier, second != pid else {
-            throw CheckFailed(description: "a new recognizer after a stuck one")
-        }
-        next.cancel()
-        try manager.removeItem(at: weights.appendingPathComponent("1_0_0_0_7.metal.weight"))
-        try check(silent.begin(hotwords: []) == nil, "no second pass without its weights")
-        print("PASS  a second pass that died, hung or has no weights keeps the streaming text and is replaced")
+        result = try await dictate(pcm, in: home, engine: FakeSecondPass(engine: engine, mode: "hang"), wanted: false)
+        try check(result.text == said, "a canceled dictation")
+        print("PASS  second-pass text replaces the streaming text; a lost answer, a dead or stuck second pass and a cancel keep it")
     }
 
     /// The real second pass from the built app. Needs its weights on this Mac.
@@ -568,23 +533,22 @@ struct DictationTests {
     static func secondPass(in home: URL) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let app = environment["VOXT_TEST_APP"], let folder = environment["VOXT_TEST_WEIGHTS"],
-              let bundle = Bundle(path: app), SecondPass.installed(at: URL(fileURLWithPath: folder)),
-              let service = SecondPassEngine(bundle: bundle, weights: URL(fileURLWithPath: folder), idle: 1) else {
+              let bundle = Bundle(path: app), SecondPass.installed(at: URL(fileURLWithPath: folder)) else {
             print("SKIP  second pass: its weights are not on this Mac")
             return
         }
+        var service = LocalEngine(bundle: bundle)
+        service.weights = URL(fileURLWithPath: folder)
         func letters(_ text: String) -> String { text.filter { $0.isLetter || $0.isNumber } }
         let clock = ProcessInfo.processInfo
         var times: [Int] = []
         for i in 1...3 {
             let began = clock.systemUptime
-            guard let session = service.begin(hotwords: []) else { throw CheckFailed(description: "start the second pass") }
-            let result = try await dictate(try audio(i), in: home, polish: session)
+            let result = try await dictate(try audio(i), in: home, engine: service)
             times.append(Int((clock.systemUptime - began) * 1000))
             try check(try letters(result.text) == letters(expected(i)) && result.text.hasSuffix("\u{3002}"),
                       "second pass of sample \(i): \(result.text)")
         }
-        guard let pid = service.processIdentifier else { throw CheckFailed(description: "the model stays loaded") }
         var input = Data()
         var wanted = ""
         for _ in 0..<10 {
@@ -594,46 +558,53 @@ struct DictationTests {
                 wanted += try expected(i)
             }
         }
-        guard let long = service.begin(hotwords: []) else { throw CheckFailed(description: "start the second pass") }
-        let whole = try await dictate(input, in: home, polish: long)
+        let whole = try await dictate(input, in: home, engine: service)
         try check(letters(whole.text) == letters(wanted) && whole.text.filter({ $0 == "\u{3002}" }).count >= 25,
                   "long second pass: \(whole.text.prefix(120))")
         var names = "not tested"
         if let file = environment["VOXT_TEST_NAME_PCM"], let pcm = manager.contents(atPath: file) {
-            guard let plain = service.begin(hotwords: []) else { throw CheckFailed(description: "start the second pass") }
-            let before = try await dictate(pcm, in: home, polish: plain)
-            guard let hinted = service.begin(hotwords: Hotwords.parse("\u{674E}\u{601D}\u{9F50}\u{FF0C}\u{5F20}\u{73CA}\n\u{5E94}\u{8BFA}")) else {
-                throw CheckFailed(description: "start the second pass")
-            }
-            let after = try await dictate(pcm, in: home, polish: hinted)
+            let before = try await dictate(pcm, in: home, engine: service)
+            var hinted = service
+            hinted.hotwords = Hotwords.parse("\u{674E}\u{601D}\u{9F50}\u{FF0C}\u{5F20}\u{73CA}\n\u{5E94}\u{8BFA}")
+            let after = try await dictate(pcm, in: home, engine: hinted)
             try check(before.text.contains("\u{5F20}\u{5C71}") && after.text.contains("\u{5F20}\u{73CA}") && after.text.contains("3\u{70B9}"),
                       "hotword: \(before.text) -> \(after.text)")
             names = "The spelling matched the supplied hotword"
         }
-        try await Task.sleep(nanoseconds: 2_500_000_000)
-        try check(kill(pid, 0) != 0 && service.processIdentifier == nil, "the idle recognizer leaves")
-        guard let again = service.begin(hotwords: []) else { throw CheckFailed(description: "restart the second pass") }
-        let result = try await dictate(try audio(2), in: home, polish: again)
-        try check(try letters(result.text) == letters(expected(2)) && result.text.hasSuffix("\u{3002}"), "second pass after a restart")
-        print("PASS  real second pass: 3 samples with punctuation in \(times) ms (the first loads the model), " +
-              "\(Int(whole.duration)) s in sequence, \(names), left after 1 s idle and came back")
+        print("PASS  real second pass: 3 samples with punctuation in \(times) ms (each loads the model), " +
+              "\(Int(whole.duration)) s in sequence, \(names)")
     }
 
     @MainActor
     static func main() async {
         do {
-            if CommandLine.arguments.contains(where: { $0.hasSuffix("--die") }) {
+            if let at = CommandLine.arguments.firstIndex(of: "--second-pass-fake") {
+                // Plays nonstream/serve.py for the recognizer.
+                let mode = CommandLine.arguments[at + 1]
+                FileHandle.standardOutput.write(Data("{\"ready\": true}\n".utf8))
+                var id = 0
+                while true {
+                    let head = FileHandle.standardInput.readData(ofLength: 5)
+                    guard head.count == 5 else { exit(0) }
+                    let size = Data(head.dropFirst()).withUnsafeBytes {
+                        Int(UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)))
+                    }
+                    let payload = size > 0 ? FileHandle.standardInput.readData(ofLength: size) : Data()
+                    if head[0] == UInt8(ascii: "S") {
+                        id = (try? JSONSerialization.jsonObject(with: payload) as? [String: Any])?["id"] as? Int ?? 0
+                    } else if head[0] == UInt8(ascii: "E") {
+                        if mode == "die" { kill(getpid(), SIGKILL) }
+                        if mode == "hang" { sleep(120) }
+                        var line = try JSONSerialization.data(withJSONObject: ["id": id, "text": String(mode.dropFirst(5))])
+                        line.append(0x0A)
+                        FileHandle.standardOutput.write(line)
+                    }
+                }
+            }
+            if CommandLine.arguments.contains("--die") {
+                // Plays a recognizer that dies in the middle of the audio.
                 _ = FileHandle.standardInput.readData(ofLength: 5)
                 kill(getpid(), SIGKILL)
-            }
-            if CommandLine.arguments.contains(where: { $0.hasSuffix("--hang") }) {
-                sleep(120)
-                exit(1)
-            }
-            if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--stream" {
-                _ = FileHandle.standardInput.readData(ofLength: 4)
-                kill(getpid(), SIGKILL)
-                exit(1)
             }
             if CommandLine.arguments.count == 4 {
                 try crash(in: URL(fileURLWithPath: CommandLine.arguments[3]))
@@ -652,7 +623,6 @@ struct DictationTests {
             try corruptHistory(in: root.appendingPathComponent("corrupt"))
             try await longRecording(in: root.appendingPathComponent("long"))
             try await polishing(in: root.appendingPathComponent("polish"))
-            try await polishFailures(in: root.appendingPathComponent("failures"))
             try await secondPass(in: root.appendingPathComponent("second"))
         } catch {
             FileHandle.standardError.write(Data("FAIL \(error)\n".utf8))
