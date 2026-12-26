@@ -30,9 +30,11 @@ enum LocalStorage {
 }
 
 struct Transcript {
+    /// Two pieces of one dictation, in order. English words and sentences
+    /// get a space between them. Chinese text needs none.
     static func join(_ left: String, _ right: String) -> String {
         if let last = left.last, let first = right.first, last.isASCII, first.isASCII,
-           last.isLetter || last.isNumber, first.isLetter || first.isNumber {
+           last.isLetter || last.isNumber || ".,!?;:".contains(last), first.isLetter || first.isNumber {
             return left + " " + right
         }
         return left + right
