@@ -1,6 +1,6 @@
 # Local model files
 
-Request access on the [model page](https://huggingface.co/sonicgg/local-speech-engine). After approval, use `hf auth login`. Choose a setup command at the root of your source checkout. Setup checks the length and SHA-256 of every selected file against the pinned [manifest](../../manifest.json). If a file fails verification, move it aside before retrying.
+The [model files](https://huggingface.co/sonicgg/local-speech-engine/tree/main) are public. Install the Hugging Face CLI with `uv tool install huggingface_hub` and run a setup command from the root of your source checkout. Setup checks the length and SHA-256 of every selected file against the pinned [manifest](../../manifest.json). If a file fails verification, move it aside before retrying.
 
 | Command | Model data |
 | --- | --- |

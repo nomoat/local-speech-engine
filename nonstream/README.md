@@ -4,11 +4,10 @@ Transcribe a file directly or refine a streaming preview with a separate MLX rec
 
 ## Setup
 
-Get access to the [model files](https://huggingface.co/sonicgg/local-speech-engine) and install uv. From the project root, use the following commands.
+Install uv, then run the following commands from the project root to download the [model files](https://huggingface.co/sonicgg/local-speech-engine).
 
 ~~~sh
 uv tool install huggingface_hub
-hf auth login
 nonstream/setup.sh --download
 ~~~
 

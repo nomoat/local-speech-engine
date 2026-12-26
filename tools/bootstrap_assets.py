@@ -75,8 +75,7 @@ def install(hub, entries, offline, *, destination=None, source=None, checkout=No
                 shutil.copyfile(local, staged)
         if download:
             if not shutil.which("hf"):
-                raise ValueError("Install the Hugging Face CLI with 'uv tool install huggingface_hub' "
-                                 "and run 'hf auth login' with access to " + hub["repo_id"])
+                raise ValueError("Install the Hugging Face CLI with 'uv tool install huggingface_hub'.")
             subprocess.run(["hf", "download", hub["repo_id"], *download, "--revision",
                             hub["revision"], "--local-dir", str(scratch)], check=True)
         for _, entry in missing:
@@ -167,6 +166,6 @@ if __name__ == "__main__":
     try:
         main()
     except subprocess.CalledProcessError:
-        sys.exit("Download failed. Check your connection and confirm access with 'hf auth whoami'.")
+        sys.exit("Download failed. Check your connection and retry the setup command.")
     except (OSError, ValueError) as error:
         sys.exit(str(error))

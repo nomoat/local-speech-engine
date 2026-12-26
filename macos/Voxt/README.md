@@ -4,13 +4,12 @@ Dictate Mandarin into a text field on an Apple silicon Mac running macOS 26 or l
 
 ## Install or update
 
-1. Request access to the [model files](https://huggingface.co/sonicgg/local-speech-engine). Wait for approval and sign in with the Hugging Face CLI.
+1. Install the Hugging Face CLI. The installer uses it to download the [model files](https://huggingface.co/sonicgg/local-speech-engine) without a Hugging Face account.
 2. Download the installer from [GitHub Releases](https://github.com/nomoat/local-speech-engine/releases). The commands below use the GitHub CLI. Inspect the script before running it.
 3. Open **Voxt Local** in your user Applications folder. Allow recording when prompted.
 
 ~~~sh
 uv tool install huggingface_hub
-hf auth login
 gh release download --repo nomoat/local-speech-engine --pattern install-voxt.sh --output install-voxt.sh
 bash install-voxt.sh
 ~~~
@@ -79,7 +78,7 @@ The installer needs a network connection for downloads. During dictation the app
 | The shortcut stays disconnected | Reconnect it in **General**. If the signature changed, remove the old Accessibility entry and add the installed app again. |
 | The waveform never appears | Check the selected input device and microphone permission. Try the built-in microphone. |
 | Text appears in the overlay only | Wait for the final paste, or focus the target field and press **⌘V**. History also holds the transcript. |
-| Model setup stops | Confirm the account has access to the model page. Move aside any file that fails the integrity check and retry. |
+| Model setup stops | Check your connection and confirm the `hf` command is installed. Move aside any file that fails the integrity check and retry. |
 
 ## Build from source
 

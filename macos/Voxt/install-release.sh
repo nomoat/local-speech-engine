@@ -1,6 +1,6 @@
 #!/bin/bash
-# Install Voxt Local from a release of its repository. Needs the GitHub CLI
-# and authorized access to the Hugging Face model. No administrator password.
+# Install Voxt Local with the GitHub and Hugging Face CLIs.
+# The model files are public. No administrator password is required.
 #   gh release download --repo nomoat/local-speech-engine --pattern install-voxt.sh --output - | bash
 # A release tag as the first argument selects that version.
 set -euo pipefail

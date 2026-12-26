@@ -31,7 +31,7 @@ commit=$(git rev-parse HEAD)
 gh release create "$tag" --repo "$repo" --target "$commit" --title "Voxt Local $version ($build)" \
     --notes "On-device Mandarin dictation for Apple silicon and macOS 26 or later.
 
-Request [model access](https://huggingface.co/sonicgg/local-speech-engine) before installing. Sign in with the Hugging Face CLI. The installer verifies and stores the model files outside the app.
+Install the Hugging Face CLI. The installer downloads the [model files](https://huggingface.co/sonicgg/local-speech-engine) without a Hugging Face account, verifies them and stores them outside the app.
 
     gh release download $tag --repo $repo --pattern install-voxt.sh --output install-voxt.sh
     bash install-voxt.sh $tag

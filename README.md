@@ -6,11 +6,10 @@ Transcribe Mandarin on an Apple silicon Mac. Dictate into a text field with **Vo
 
 ## Dictate on a Mac
 
-Request access to the [model files](https://huggingface.co/sonicgg/local-speech-engine) and wait for approval. The installer downloads them separately. Download the installer from [Releases](https://github.com/nomoat/local-speech-engine/releases). You can also use the GitHub CLI.
+Download the installer from [Releases](https://github.com/nomoat/local-speech-engine/releases) or use the GitHub CLI below. The installer downloads the [model files](https://huggingface.co/sonicgg/local-speech-engine) separately. No Hugging Face account is required.
 
 ```sh
 uv tool install huggingface_hub
-hf auth login
 gh release download --repo nomoat/local-speech-engine --pattern install-voxt.sh --output install-voxt.sh
 bash install-voxt.sh
 ```
@@ -25,13 +24,12 @@ The [Mac guide](macos/Voxt/README.md) covers permissions, local storage, recover
 
 ## Transcribe a file
 
-Use an Apple silicon Mac with macOS 13.3 or later for the C++ command. Use Xcode Command Line Tools to build the executable. Setup needs Python 3 and a Hugging Face account approved for this model.
+Use an Apple silicon Mac with macOS 13.3 or later for the C++ command. Use Xcode Command Line Tools to build the executable. Setup uses Python 3 and the Hugging Face CLI.
 
 ```sh
 git clone https://github.com/nomoat/local-speech-engine.git
 cd local-speech-engine
 uv tool install huggingface_hub
-hf auth login
 tools/bootstrap_assets.sh
 solution/build.sh
 ./solution/asr-engine assets/samples/public_01.pcm

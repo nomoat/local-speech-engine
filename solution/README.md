@@ -2,9 +2,10 @@
 
 Build the C++ command on an Apple silicon Mac with macOS 13.3 or later, Apple Clang with C++20, and the macOS SDK. The command reads raw 16 kHz mono signed 16-bit little-endian PCM from 0.1 to 60 seconds. It writes one line of UTF-8 text to standard output and sends errors to standard error.
 
-Request [model access](https://huggingface.co/sonicgg/local-speech-engine) and sign in with `hf auth login`. Run these commands from the repository root.
+Run these commands from the repository root to download the [model files](https://huggingface.co/sonicgg/local-speech-engine) and build the command.
 
 ~~~sh
+uv tool install huggingface_hub
 tools/bootstrap_assets.sh
 solution/build.sh
 ./solution/asr-engine assets/samples/public_01.pcm

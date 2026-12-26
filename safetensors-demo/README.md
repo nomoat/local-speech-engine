@@ -4,7 +4,7 @@ Use the same FP32 weights with MLX or ONNX Runtime. The [network diagram](networ
 
 ## Setup
 
-From the project root, run `tools/bootstrap_assets.sh --portable` after obtaining [model access](https://huggingface.co/sonicgg/local-speech-engine). Supply raw 16 kHz mono signed 16-bit little-endian PCM. Each file starts with an empty state and returns one line of UTF-8 text.
+From the project root, run `tools/bootstrap_assets.sh --portable` to download the [model files](https://huggingface.co/sonicgg/local-speech-engine). Supply raw 16 kHz mono signed 16-bit little-endian PCM. Each file starts with an empty state and returns one line of UTF-8 text.
 
 | File | Contents |
 | --- | --- |
