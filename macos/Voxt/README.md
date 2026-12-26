@@ -14,4 +14,6 @@ The app displays the live transcript in an overlay and stops live insertion when
 
 The optional [second pass](../../nonstream/) adds punctuation and uses spelling hints from Settings. The live transcript remains available if the second pass fails.
 
+The [live driver](../../live/) handles the voice detector and both recognizers.
+
 The interface includes [Voxt](https://github.com/hehehai/VoxtMini) components under the [MIT license](LICENSE).

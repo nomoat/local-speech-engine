@@ -20,4 +20,5 @@ Use headerless mono 16 kHz signed 16-bit little-endian PCM. See the [model guide
 - [Voice activity detection](vad/)
 - [On-device library with external data](apple/LocalSpeechTrial/)
 - [Core ML experiments](apple/CoreMLEncoder/)
+- [Continuous speech recognition](live/)
 - [Local entity extraction](tools/context_ner.py)
