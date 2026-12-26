@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import OSLog
 
 /// Preserve filter state and fractional positions across buffers of the same format.
 final class PCMConverter {
@@ -152,6 +153,8 @@ final class RecordingStream: @unchecked Sendable {
         }
     }
 
+    private static let trace = Logger(subsystem: "com.nomoat.VoxtLocal", category: "recognizer")
+
     /// How long the end of a dictation waits for the recognizer. Only the
     /// last utterance remains by then. Its second pass takes well under a
     /// second, and the recognizer itself gives up on it after `polishWait`.
@@ -169,6 +172,13 @@ final class RecordingStream: @unchecked Sendable {
         let (interrupted, seconds) = io.sync {
             if let tail, !tail.isEmpty { write(tail, 0) }
             do { try writer.seal() } catch { writeFailed = true }
+            // How loud the microphone was, in dB below full scale. A dictation
+            // without text can then be told from one without sound.
+            let count = Double(max(writer.total, 1)), full = 32_768.0
+            let level = Int((10 * log10(max(writer.power / count, 1e-3) / (full * full))).rounded())
+            let peak = Int((20 * log10(max(Double(writer.peak), 1) / full)).rounded())
+            let length = writer.total / 16_000
+            Self.trace.notice("audio=end seconds=\(length, privacy: .public) level_db=\(level, privacy: .public) peak_db=\(peak, privacy: .public)")
             return (writeFailed || streamFailed, Double(writer.total) / 16_000)
         }
         // The recognizer has every sample by now: the disk queue handed

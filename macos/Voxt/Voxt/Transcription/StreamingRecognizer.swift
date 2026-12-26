@@ -13,6 +13,9 @@ protocol LiveRecognizing: AnyObject {
     func finish(wait: TimeInterval, early: Bool) -> String?
 }
 
+/// What the recognizer did in a dictation. Numbers and names, never the text.
+private let trace = Logger(subsystem: "com.nomoat.VoxtLocal", category: "recognizer")
+
 /// One isolated asr-live process per dictation, including all its pauses.
 /// The process reports events as JSON lines: an utterance begins, its text
 /// grows, it ends, and its final text arrives. Only anonymous pipes carry
@@ -113,6 +116,10 @@ final class LocalSpeechStream: LiveRecognizing, @unchecked Sendable {
             whole = next
             return next
         }
+        if kind == "begin" {
+            // What opened the utterance: the voice detector, or text that it did not hear.
+            trace.notice("utterance=begin by=\(event["by"] as? String ?? "vad", privacy: .public)")
+        }
         if kind == "final" {
             // Which text an utterance kept, and how long after its end. Never the text.
             let source = event["source"] as? String ?? "", reason = event["reason"] as? String ?? "none"
@@ -139,7 +146,9 @@ final class LocalSpeechStream: LiveRecognizing, @unchecked Sendable {
         timeout.schedule(deadline: .distantFuture)
         return lock.withLock {
             let ended = !utterances.values.contains { !$0.ended }
-            return clean || (early && stopped && ended) ? whole : nil
+            let kept = clean || (early && stopped && ended)
+            trace.notice("recognizer=left clean=\(self.clean, privacy: .public) stopped=\(self.stopped, privacy: .public) utterances=\(self.utterances.count, privacy: .public) kept=\(kept, privacy: .public)")
+            return kept ? whole : nil
         }
     }
 }
@@ -173,11 +182,13 @@ final class StreamingTranscript: @unchecked Sendable {
     /// The text of the dictation. After a failure of the recognizer, the
     /// saved audio is read again, which gives the streaming text only.
     func finish(seconds: Double, wait: TimeInterval, early: Bool) -> Transcript? {
+        let opened = stream != nil
         let live = stream?.finish(wait: wait, early: early)
         stream = nil
         if let live {
             return Transcript(id: draft.id, createdAt: draft.createdAt, text: live, duration: seconds, missing: 0)
         }
+        trace.notice("recognizer=recovering opened=\(opened, privacy: .public)")
         return try? draft.collect(retrying: recognizer)
     }
 }

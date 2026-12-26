@@ -4,6 +4,10 @@
 // its end, the second pass reads the same audio in a process of its own and
 // gives the final text. The streaming text stays when the second pass is off,
 // fails, takes too long or answers with a very different amount of text.
+//
+// The VAD never decides alone that nothing was said. The streaming model
+// reads all audio, also while the VAD hears no speech. Text that it writes
+// there opens an utterance too.
 #include "streaming.h"
 #include "text.h"
 #include "vad.h"
@@ -51,9 +55,13 @@ constexpr size_t kLookback = (48 + 20) * kHop;
 // speech, and at 47 seconds in any case.
 constexpr size_t kLong = 30 * asr::kRate, kLongest = 47 * asr::kRate;
 constexpr int kShortPause = 20;
-// The tail window uses 10 speech scores in a row. A short
-// word just before the end of the input has not filled the onset window yet.
-constexpr int kTail = 10;
+// Outside an utterance the streaming model starts again after 8 seconds
+// without text. It keeps the last 2 seconds: its text follows the speech by
+// about one second, so a word that just began is in them.
+constexpr size_t kIdle = 8 * asr::kRate, kKeep = 2 * asr::kRate;
+// An utterance that the VAD does not hear ends when its text has not changed
+// for 2 seconds. Past 30 seconds, 0.6 seconds are enough.
+constexpr size_t kStill = 2 * asr::kRate, kShortStill = asr::kRate * 6 / 10;
 constexpr char kDetectorDigest[] = "c00d039c310db7861994268c8349486d2a872ad5751376a959b75f3c3899b4b9";
 
 // The repository. In the Voxt Local build: the Contents folder of the application.
@@ -455,16 +463,18 @@ class Driver {
     SecondPass worker;
     Decisions decisions;
 
-    std::vector<int16_t> recent, hop, batch, spoken;
+    // `spoken`: the audio that the streaming model has read since it last
+    // started. Inside an utterance, the audio of the utterance.
+    std::vector<int16_t> hop, batch, spoken;
     std::vector<float> scores;
     std::string preview, words;
     std::deque<Waiting> waiting;
     Clock::time_point lastAnswer = Clock::now();
     size_t position = 0, begun = 0;
-    size_t heard = 0; // Where the tail window last found speech outside an utterance.
+    size_t changedAt = 0; // Where the text of the utterance last changed.
     long sentence = 0;
     bool speaking = false, polishing = false;
-    int quiet = 0, voiced = 0; // Scores without speech and with speech in a row.
+    int quiet = 0; // Scores without speech in a row.
 
     static double seconds(size_t samples) { return double(samples) / asr::kRate; }
 
@@ -511,37 +521,56 @@ class Driver {
                                std::min(step, spoken.size() - at) * sizeof(int16_t)});
     }
 
+    // An utterance opens: the VAD heard speech, or the streaming model wrote
+    // text where the VAD heard none. `spoken` holds its audio so far.
+    void open(const char* by) {
+        speaking = true;
+        begun = position - spoken.size();
+        changedAt = position;
+        ++sentence;
+        if (!options.plain) {
+            char start[32];
+            std::snprintf(start, sizeof start, "%.2f", seconds(begun));
+            print("{\"event\":\"begin\",\"sentence\":" + std::to_string(sentence) + ",\"start\":" + start +
+                  ",\"by\":\"" + by + "\"}");
+        }
+        polish();
+    }
+
+    void show(std::string text) {
+        if (text.empty() || text == preview) return;
+        preview = std::move(text);
+        changedAt = position;
+        if (!speaking) {
+            // The speech is in the last moments. The audio before them is not part of it.
+            if (spoken.size() > kKeep) spoken.erase(spoken.begin(), spoken.end() - kKeep);
+            open("text");
+        }
+        if (!options.plain)
+            print("{\"event\":\"partial\",\"sentence\":" + std::to_string(sentence) + ",\"text\":" + jsonText(preview) + "}");
+    }
+
     void feed(std::span<const int16_t> samples) {
         spoken.insert(spoken.end(), samples.begin(), samples.end());
         if (polishing) {
             batch.insert(batch.end(), samples.begin(), samples.end());
             if (batch.size() >= size_t(asr::kRate / 10)) flushBatch();
         }
-        auto text = asr::oneLine(stream.push(samples));
-        if (text == preview || text.empty()) return;
-        preview = std::move(text);
-        if (!options.plain)
-            print("{\"event\":\"partial\",\"sentence\":" + std::to_string(sentence) + ",\"text\":" + jsonText(preview) + "}");
+        show(asr::oneLine(stream.push(samples)));
     }
 
-    void begin(std::span<const int16_t> first) {
-        speaking = true;
-        begun = position - first.size();
+    // Outside an utterance: the streaming model starts again and reads only
+    // the last `keep` samples.
+    void rewind(size_t keep, const char* opens = nullptr) {
+        spoken.erase(spoken.begin(), spoken.end() - std::min(keep, spoken.size()));
+        stream.reset();
         preview.clear();
-        ++sentence;
-        if (!options.plain) {
-            char start[32];
-            std::snprintf(start, sizeof start, "%.2f", seconds(begun));
-            print("{\"event\":\"begin\",\"sentence\":" + std::to_string(sentence) + ",\"start\":" + start + "}");
-        }
-        spoken.clear();
-        polish();
-        if (!first.empty()) feed(first);
+        if (opens) open(opens);
+        show(asr::oneLine(stream.push(spoken)));
     }
 
-    void end(const char* reason) {
+    void close(std::string text, const char* reason) {
         speaking = false;
-        auto text = asr::oneLine(stream.finish());
         auto now = Clock::now();
         if (!options.plain) {
             char times[64];
@@ -562,7 +591,12 @@ class Driver {
             waiting.push_back({sentence, std::move(text), now});
         }
         polishing = false;
+        spoken.clear();
+        preview.clear();
     }
+
+    // The streaming model then starts again by itself, outside an utterance.
+    void end(const char* reason) { close(asr::oneLine(stream.finish()), reason); }
 
     void answer(const std::string& line) {
         auto parsed = Reader(line).answer();
@@ -618,21 +652,15 @@ class Driver {
         }
     }
 
-    // Starts an utterance with the audio just before this point.
-    void openUtterance() {
-        size_t count = std::min(recent.size(), kLookback);
-        begin({recent.data() + recent.size() - count, count});
-        recent.clear();
-        heard = 0;
-    }
-
-    // The input ended. Speech in the last moments still becomes an utterance.
+    // The input ended. The text of a short word in the last moments comes
+    // out only now, so it still becomes an utterance.
     void closeInput() {
-        if (!speaking && heard && position - heard < kLookback) {
-            decisions = {};
-            openUtterance();
-        }
-        if (speaking) end("eof");
+        if (speaking) return end("eof");
+        if (spoken.empty()) return;
+        auto text = asr::oneLine(stream.finish());
+        if (text.empty()) return;
+        open("text");
+        close(std::move(text), "eof");
     }
 
     void process(std::span<const int16_t> samples) {
@@ -646,23 +674,23 @@ class Driver {
             for (float score : scores) {
                 changed |= decisions.push(score);
                 quiet = score < .5f ? quiet + 1 : 0;
-                voiced = score < .5f ? 0 : voiced + 1;
             }
-            if (speaking) {
-                feed(hop);
-                if (changed && !decisions.active) {
-                    end("pause");
-                } else if (stream.needsBoundary() || spoken.size() >= kLongest ||
-                           (spoken.size() >= kLong && quiet >= kShortPause)) {
-                    // The speech goes on in a new utterance.
-                    end("limit");
-                    begin({});
-                }
-            } else {
-                recent.insert(recent.end(), hop.begin(), hop.end());
-                if (recent.size() > 2 * kLookback) recent.erase(recent.begin(), recent.end() - kLookback);
-                if (voiced >= kTail) heard = position;
-                if (changed && decisions.active) openUtterance();
+            feed(hop);
+            const size_t still = position - changedAt;
+            if (!speaking) {
+                // The VAD heard speech: the utterance starts just before this point.
+                if (changed && decisions.active) rewind(kLookback, "vad");
+                else if (spoken.size() >= kIdle) rewind(kKeep);
+            } else if (changed && !decisions.active && still >= kShortStill) {
+                end("pause");
+            } else if (!decisions.active && still >= kStill) {
+                // The VAD does not hear this speech, or it found a pause
+                // while the text was still growing.
+                end("still");
+            } else if (stream.needsBoundary() || spoken.size() >= kLongest ||
+                       (spoken.size() >= kLong && (decisions.active ? quiet >= kShortPause : still >= kShortStill))) {
+                // The speech goes on. Its next text opens a new utterance.
+                end("limit");
             }
             hop.clear();
         }

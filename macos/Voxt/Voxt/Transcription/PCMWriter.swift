@@ -16,6 +16,9 @@ final class PCMWriter {
     private var energy: Int64 = 0
     private var frames = 0
     private(set) var total = 0
+    /// Of the whole dictation: the sum of the squared samples and the largest one.
+    private(set) var power: Double = 0
+    private(set) var peak: Int32 = 0
 
     init(draft: DictationDraft, samplesReady: @escaping (Data) -> Void = { _ in },
          sealed: @escaping (URL) -> Void) {
@@ -33,6 +36,8 @@ final class PCMWriter {
                 count += 1
                 frames += 1
                 energy += Int64(value) * Int64(value)
+                power += Double(value) * Double(value)
+                peak = max(peak, abs(Int32(value)))
                 guard frames == 320 else { continue }
                 if energy >= 320 * 180 * 180 {
                     quiet = 0

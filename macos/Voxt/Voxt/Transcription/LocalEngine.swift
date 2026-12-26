@@ -16,10 +16,11 @@ extension SegmentRecognizing {
     func openStream(text: @escaping (String) -> Void) throws -> LiveRecognizing? { nil }
 }
 
-/// The only recognizer: asr-live. It finds the utterances with the voice
-/// detector, writes their text with the streaming model, and gives each
-/// utterance its final text from the second pass. A separate process
-/// isolates failures from the recorder.
+/// The only recognizer: asr-live. The streaming model reads all the audio
+/// and writes the text. The voice detector finds where an utterance begins
+/// and ends, and each utterance gets its final text from the second pass.
+/// Speech that the detector does not hear still becomes text. A separate
+/// process isolates failures from the recorder.
 struct LocalEngine: SegmentRecognizing {
     /// How long an utterance waits for the second pass.
     static let polishWait: TimeInterval = 6
