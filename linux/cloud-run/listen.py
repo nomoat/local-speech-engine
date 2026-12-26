@@ -9,7 +9,8 @@
   linux/cloud-run/listen.py -- <command that writes 16 kHz mono s16le audio>
 
 The command starts only when both models are loaded, so a cold start does not lose its first words.
-Events are JSON lines on stdout, as in asr-remote. Google checks an identity token of the gcloud login.
+Events are JSON lines on stdout, as in asr-remote. service.json holds the address, and either the file with the
+key for gate.py, or the Google account that may call Cloud Run directly.
 """
 
 import argparse, hmac, json, os, secrets, socket, struct, subprocess, sys, threading, time
@@ -38,18 +39,31 @@ def identity(account):
     return p.stdout.strip()
 
 
+def secret(service):
+    if "key" in service:
+        return Path(service["key"]).expanduser().read_text().strip()
+    return identity(service.get("account"))
+
+
 def dial(service, patience):
-    return connect(
+    """Connects and waits for the first line. The server sends it when both models are ready for this client."""
+    ws = connect(
         "wss://" + service["url"].removeprefix("https://") + "/",
-        additional_headers={"Authorization": "Bearer " + identity(service.get("account"))},
+        additional_headers={"Authorization": "Bearer " + secret(service)},
         compression=None,
         open_timeout=patience,
         close_timeout=2,
         max_size=None,
+        user_agent_header="asr-listen",
     )
+    try:
+        return ws, ws.recv(patience)
+    except BaseException:
+        ws.close()
+        raise
 
 
-def relay(local, ws):
+def relay(local, ws, greeting):
     """Copies bytes in both directions until one side closes."""
 
     def up():
@@ -63,6 +77,7 @@ def relay(local, ws):
     thread = threading.Thread(target=up, daemon=True)
     thread.start()
     try:
+        local.sendall(greeting)
         for message in ws:
             local.sendall(message if isinstance(message, bytes) else message.encode())
     except (OSError, ConnectionClosed):
@@ -96,7 +111,7 @@ def main():
     args = parser.parse_args()
     service = json.loads(args.service.read_text())
 
-    note("waiting for the service. A cold start loads both models.")
+    note("waiting for the service")
     began = time.monotonic()
     try:
         first = [dial(service, 300)]
@@ -131,12 +146,12 @@ def main():
                 if not admitted(local, token):
                     local.close()
                     continue
-                ws = first.pop() if first else dial(service, 60)
+                ws, greeting = first.pop() if first else dial(service, 60)
             except (OSError, WebSocketException) as e:
                 note("no connection,", type(e).__name__)
                 local.close()  # asr-remote keeps the audio and tries again.
                 continue
-            relay(local, ws)
+            relay(local, ws, greeting)
 
     threading.Thread(target=answer, daemon=True).start()
     try:

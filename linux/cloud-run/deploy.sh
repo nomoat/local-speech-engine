@@ -3,6 +3,7 @@
 # usage: linux/cloud-run/deploy.sh <project> <region> <service> <Google account>
 # The account deploys the service and is the only one that this script lets call it. The script builds the
 # committed files. It stops when a service, image repository or service account of that name is not its own.
+# ASR_MIN=1 keeps one instance running, so there is no cold start.
 #
 # The login may be on a machine without this repository. Write the source archive here, unpack it there, and
 # give its full path in ASR_SOURCE:  linux/cloud-run/deploy.sh --pack source.tgz
@@ -64,7 +65,7 @@ metadata:
   annotations:
     run.googleapis.com/ingress: all
     run.googleapis.com/invoker-iam-disabled: 'false'
-    run.googleapis.com/minScale: '0'
+    run.googleapis.com/minScale: '${ASR_MIN:-0}'
     run.googleapis.com/maxScale: '1'
 spec:
   template:

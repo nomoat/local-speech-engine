@@ -57,4 +57,4 @@ One run with the AVX512-VNNI kernels on 16 cores of an Intel Xeon 8581C, with 4 
 | End of speech | Pause found by the VAD | 1950 (1950–1990) | 1950 (1950–1990) |
 | Pause found | Final text | 885 (432–1287) | 495 (285–751) |
 
-Ten of the 11 final texts were equal to the local ones. One differed in a punctuation mark. These values describe a small synthetic sample. They do not cover the AVX2 kernels, two processors, microphones, noise, slow networks or several clients.
+Ten of the 11 final texts were equal to the local ones. One differed in a punctuation mark. These values describe a small synthetic sample. [Cloud Run](cloud-run/#measurements) has values for two processors and AVX2. They do not cover microphones, noise, slow networks or several clients.
