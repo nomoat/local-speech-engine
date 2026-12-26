@@ -49,7 +49,10 @@ if [ -n "${ASR_SOURCE:-}" ]; then cp "$ASR_SOURCE" "$work/source.tgz"; else pack
 commit=$(gunzip -c "$work/source.tgz" | git get-tar-commit-id) # git archive writes it in the header.
 image=$region-docker.pkg.dev/$project/$name/server
 tag=$image:$(printf %.12s "$commit")
-g builds submit "$work/source.tgz" --config linux/cloud-run/cloudbuild.yaml --substitutions "_IMAGE=$tag"
+upload=gs://${project}_cloudbuild/$name # Only this script uses this folder.
+g builds submit "$work/source.tgz" --config linux/cloud-run/cloudbuild.yaml --substitutions "_IMAGE=$tag" \
+    --gcs-source-staging-dir "$upload"
+g storage rm "$upload/**"
 digest=$(g artifacts docker images describe "$tag" --format 'value(image_summary.digest)')
 
 cat > "$work/service.yaml" <<Y

@@ -4,7 +4,7 @@ It has no login of its own. Cloud Run must require the Invoker role (IAM) and ke
 The port opens after both models are loaded, so an instance is never ready without them.
 """
 
-import os, signal, sys, threading
+import logging, os, signal, sys, threading
 from http import HTTPStatus
 from pathlib import Path
 
@@ -15,6 +15,8 @@ from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
 
 busy = threading.Lock()
+# Cloud Run opens and closes the port once to see that it listens. The library would log that as an error.
+logging.getLogger("websockets").setLevel(logging.CRITICAL)
 
 
 def check(connection, request):
