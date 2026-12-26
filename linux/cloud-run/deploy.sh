@@ -3,7 +3,20 @@
 # usage: linux/cloud-run/deploy.sh <project> <region> <service> <Google account>
 # The account deploys the service and is the only one that this script lets call it. The script builds the
 # committed files. It stops when a service, image repository or service account of that name is not its own.
+#
+# The login may be on a machine without this repository. Write the source archive here, unpack it there, and
+# give its full path in ASR_SOURCE:  linux/cloud-run/deploy.sh --pack source.tgz
 set -eu
+pack() {
+    git archive --format=tar.gz -o "$1" HEAD manifest.json tools/bootstrap_assets.py tools/bootstrap_assets.sh \
+        solution/src linux nonstream/__init__.py nonstream/recognizer.py nonstream/requirements.txt \
+        nonstream/resources.py nonstream/serve.py nonstream/weights.py
+}
+if [ "${1:-}" = --pack ] && [ $# -eq 2 ]; then
+    case $2 in /*) file=$2 ;; *) file=$PWD/$2 ;; esac
+    cd "$(dirname "$0")/../.." && pack "$file"
+    exit
+fi
 [ $# -eq 4 ] || { sed -n '3,5p' "$0" >&2; exit 2; }
 project=$1 region=$2 name=$3 account=$4 mark=local-speech-engine
 cd "$(dirname "$0")/../.."
@@ -32,11 +45,10 @@ own "$stores" "$name" || g artifacts repositories create "$name" --location "$re
 own "$runners" "$runner" || g iam service-accounts create "$name" --description "$mark" \
     --display-name "Cloud Run service $name, no roles"
 
-git archive --format=tar.gz -o "$work/source.tgz" HEAD manifest.json tools/bootstrap_assets.py tools/bootstrap_assets.sh \
-    solution/src linux nonstream/__init__.py nonstream/recognizer.py nonstream/requirements.txt \
-    nonstream/resources.py nonstream/serve.py nonstream/weights.py
+if [ -n "${ASR_SOURCE:-}" ]; then cp "$ASR_SOURCE" "$work/source.tgz"; else pack "$work/source.tgz"; fi
+commit=$(gunzip -c "$work/source.tgz" | git get-tar-commit-id) # git archive writes it in the header.
 image=$region-docker.pkg.dev/$project/$name/server
-tag=$image:$(git rev-parse --short=12 HEAD)
+tag=$image:$(printf %.12s "$commit")
 g builds submit "$work/source.tgz" --config linux/cloud-run/cloudbuild.yaml --substitutions "_IMAGE=$tag"
 digest=$(g artifacts docker images describe "$tag" --format 'value(image_summary.digest)')
 
