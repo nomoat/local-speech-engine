@@ -1,4 +1,5 @@
 #include "streaming.h"
+#include "desktop_data.h"
 #include "text.h"
 
 #include <mach-o/dyld.h>
@@ -11,24 +12,16 @@
 namespace fs = std::filesystem;
 namespace {
 
-#ifdef VOXT_LOCAL
-asr::Model::ShardDirectory modelDirectory() {
-#else
 fs::path modelDirectory() {
     if (auto* model = std::getenv("ASR_MODEL"); model && *model) return model;
     if (auto* root = std::getenv("ASR_ASSETS"); root && *root)
         return fs::path(root) / "model";
-#endif
     uint32_t n = 0;
     _NSGetExecutablePath(nullptr, &n);
     std::vector<char> name(n);
     if (_NSGetExecutablePath(name.data(), &n)) throw std::runtime_error("cannot locate executable");
     const auto root = fs::canonical(name.data()).parent_path().parent_path();
-#ifdef VOXT_LOCAL
-    return {root / "Resources/cpu"};
-#else
     return root / "assets/model";
-#endif
 }
 
 std::vector<int16_t> readPCM(const fs::path& file) {
@@ -83,11 +76,11 @@ int main(int argc, char** argv) {
         if (std::string_view(argv[1]) == "--stream") {
             std::ios::sync_with_stdio(false);
             std::cin.tie(nullptr);
-            runStream(asr::Model(modelDirectory()));
+            runStream(asr::Model(asr::desktopData(modelDirectory())));
             return 0;
         }
         auto samples = readPCM(argv[1]);
-        asr::Model model(modelDirectory());
+        asr::Model model(asr::desktopData(modelDirectory()));
         std::cout << asr::oneLine(asr::transcribe(model, samples)) << '\n';
         return 0;
     } catch (const std::exception& e) {

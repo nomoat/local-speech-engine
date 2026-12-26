@@ -55,7 +55,7 @@ struct LocalEngine: SegmentRecognizing {
         let process = Process()
         process.executableURL = executable
         process.arguments = ["--text", "--no-second-pass", pcm.path]
-        process.environment = [:]
+        process.environment = ["ASR_MODEL": SecondPass.modelDirectory.path]
         let output = Pipe()
         process.standardOutput = output
         process.standardInput = FileHandle.nullDevice

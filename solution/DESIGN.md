@@ -11,7 +11,7 @@ The five CPU shards store packed matrices, biases, normalization vectors, positi
 | `src/scales.h` | Activation quantization steps, in projection order |
 | `vocab.bin` | 64,000 token entries in ID order, each a little-endian 16-bit byte count followed by that many bytes |
 
-The tokenizer's reversible byte alphabet was decoded once for IDs 512 and above. Low IDs retain the special symbols and numerals. Some pieces hold partial UTF-8. The decoder joins the pieces before validating the resulting string. The linker puts this table in the executable's `__TEXT,__asrvocab` section.
+The tokenizer's reversible byte alphabet was decoded once for IDs 512 and above. Low IDs retain the special symbols and numerals. Some pieces hold partial UTF-8. The decoder joins the pieces before validating the resulting string. The desktop commands map `common/vocab.bin` at startup. The static iOS build embeds a copy of the table.
 
 ## Reading a matrix
 

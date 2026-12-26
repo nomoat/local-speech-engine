@@ -9,6 +9,7 @@
 // reads all audio, also while the VAD hears no speech. Text that it writes
 // there opens an utterance too.
 #include "streaming.h"
+#include "desktop_data.h"
 #include "text.h"
 #include "vad.h"
 
@@ -74,9 +75,14 @@ fs::path home() {
 }
 
 #ifdef VOXT_LOCAL
-// The application gives its helper no environment. Every file is in the bundle.
-asr::Model::ShardDirectory modelDirectory(const fs::path& root) { return {root / "Resources/cpu"}; }
-fs::path detectorPath(const fs::path& root) { return root / "Resources/vad/model.safetensors"; }
+// Only the model directory crosses the boundary from the app to its helper.
+fs::path modelDirectory(const fs::path&) {
+    if (auto* model = std::getenv("ASR_MODEL"); model && *model) return model;
+    throw std::runtime_error("missing model directory. Run the Voxt Local installer");
+}
+fs::path detectorPath(const fs::path& root) {
+    return modelDirectory(root) / "vad/model.safetensors";
+}
 std::vector<std::string> recognizer(const fs::path& root) {
     const auto folder = root / "Resources/SecondPass";
     return {(folder / "python/bin/voxt-second-pass").string(), "-I", "-B", (folder / "nonstream/serve.py").string()};
@@ -803,7 +809,7 @@ int main(int argc, char** argv) {
         if (options.input != "-" && (input = open(options.input.c_str(), O_RDONLY | O_CLOEXEC)) < 0)
             throw std::runtime_error("cannot open input: " + options.input);
         auto weights = detectorWeights(detectorPath(root));
-        asr::Model model(modelDirectory(root));
+        asr::Model model(asr::desktopData(modelDirectory(root)));
         return Driver(options, model, std::move(weights), std::move(command)).run(input);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "asr-live: %s\n", e.what());

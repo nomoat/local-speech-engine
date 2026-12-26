@@ -23,7 +23,6 @@ if [[ -z "$identity" ]]; then
             exit 1 ;;
     esac
 fi
-./tools/bootstrap_assets.sh --offline
 stage=$(mktemp -d "$OUT/stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 # Keep a stable products path for incremental builds. Remove only our
@@ -38,39 +37,28 @@ lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchSe
 if [[ -x "$lsregister" ]]; then "$lsregister" -u "$product" >/dev/null 2>&1 || true; fi
 bundle="$stage/Voxt Local.app"
 ditto "$product" "$bundle"
+# Discard local linker symbols and intermediate object paths before signing.
+xcrun strip -S -x "$bundle/Contents/MacOS/Voxt Local"
 mv "$product" "$stage/unsigned.app"
 resources="$bundle/Contents/Resources"
 helper="$bundle/Contents/Helpers/asr-live"
-mkdir -p "$resources/cpu" "$resources/vad" "$bundle/Contents/Helpers"
+mkdir -p "$resources" "$bundle/Contents/Helpers"
 cp "$PROJECT/LICENSE" "$resources/Voxt-LICENSE.txt"
-# Bundle the same five verified CPU shards as the CLI.
-python3 - "$resources" <<'PY'
-from pathlib import Path
-import hashlib, json, shutil, sys
-resources = Path(sys.argv[1])
-entries = [f for f in json.loads(Path("manifest.json").read_text())["files"]
-           if f.get("hub_path", "").startswith("cpu/")]
-assert {f["hub_path"] for f in entries} == {f"cpu/0_0_0_0_{i}.static" for i in range(5)}
-for entry in entries:
-    out = resources / entry["hub_path"]
-    shutil.copyfile(entry["path"], out)
-    assert hashlib.sha256(out.read_bytes()).hexdigest() == entry["sha256"], entry["path"]
-PY
-# The voice detector. The recognizer checks the SHA-256 of this file when it starts.
-cp vad/weights/model.safetensors "$resources/vad/"
+# The installer fetches model data separately into Application Support.
 xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -c "$PROJECT/Voxt/Support/NetworkPolicy.c" -o "$stage/NetworkPolicy.o"
 # One recognizer process: the voice detector and the streaming model run in
 # it, and it starts the second pass from the bundle.
 xcrun clang++ -arch arm64 -std=c++20 -O3 -ffp-contract=fast -fno-math-errno \
     -Wall -Wextra -mmacosx-version-min=26.0 -DACCELERATE_NEW_LAPACK -DVOXT_LOCAL \
     -Isolution/src -Ivad/native \
-    -framework Accelerate -Wl,-sectcreate,__TEXT,__asrvocab,solution/vocab.bin \
+    -framework Accelerate -DASR_EXTERNAL_DATA -DASR_DESKTOP_DATA \
     live/main.cpp vad/native/vad.cpp solution/src/{decoder,encoder,features,math,model,packed}.cpp \
     "$stage/NetworkPolicy.o" -o "$helper"
 codesign --force --sign "$identity" --timestamp=none --options runtime \
     --identifier com.nomoat.VoxtLocal.asr-live "$helper"
 # The second pass: a private Python with MLX. Its weights are not in the bundle.
 "$PROJECT/bundle-second-pass.sh" "$resources/SecondPass" "$identity"
+cp "$PROJECT/install-models.sh" "$resources/SecondPass/"
 codesign --force --sign "$identity" --timestamp=none --options runtime \
     --entitlements "$PROJECT/Voxt/Voxt.entitlements" "$bundle"
 codesign --verify --deep --strict "$bundle"
@@ -78,13 +66,9 @@ if [[ "$identity" != "-" ]]; then
     codesign --verify --strict -R='identifier "com.nomoat.VoxtLocal" and anchor apple generic' "$bundle"
     echo 'Verified Apple-signed development identity.'
 fi
-VOXT_CHECK_NETWORK=1 "$bundle/Contents/MacOS/Voxt Local"
-VOXT_CHECK_NETWORK=1 "$helper"
-VOXT_CHECK_NETWORK=1 "$resources/SecondPass/python/bin/voxt-second-pass" -I -B "$resources/SecondPass/nonstream/serve.py"
-"$helper" --text --no-second-pass assets/samples/public_01.pcm | cmp - <(python3 -c 'import json, sys; print(json.load(sys.stdin))' < assets/samples/public_01.expected.json)
 if [[ -e "$APP" ]]; then
     [[ $(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist") == com.nomoat.VoxtLocal ]]
     mv "$APP" "$stage/previous.app"
 fi
 mv "$bundle" "$APP"
-printf 'Verified standalone offline app at %s\n' "$APP"
+printf 'Built and signed Voxt Local at %s\n' "$APP"

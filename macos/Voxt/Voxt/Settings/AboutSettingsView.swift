@@ -17,7 +17,7 @@ struct AboutSettingsView: View {
                         .font(.headline)
                     Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 10) {
                         GridRow { Text("Engine").foregroundStyle(.secondary); Text("C++ / Accelerate") }
-                        GridRow { Text("Model").foregroundStyle(.secondary); Text("5 bundled shards · 320 MiB") }
+                        GridRow { Text("Model").foregroundStyle(.secondary); Text("5 CPU shards · 320 MiB") }
                         GridRow { Text("Device").foregroundStyle(.secondary); Text("Local CPU") }
                         GridRow { Text("Network").foregroundStyle(.secondary); Text("Disabled") }
                     }

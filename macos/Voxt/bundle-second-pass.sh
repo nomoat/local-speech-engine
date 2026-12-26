@@ -13,7 +13,7 @@ home=$(dirname "$(dirname "$("$venv/bin/python" -c 'import os, sys; print(os.pat
 version=$("$venv/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
 site="$venv/lib/python$version/site-packages"
 rm -rf "$target"
-mkdir -p "$target/python/bin" "$target/python/lib" "$target/nonstream" "$target/solution/src" "$target/assets/model"
+mkdir -p "$target/python/bin" "$target/python/lib" "$target/nonstream" "$target/tools" "$target/Licenses"
 # Python under the name that Activity Monitor shows for this process.
 cp "$home/bin/python$version" "$target/python/bin/voxt-second-pass"
 cp "$home/lib/libpython$version.dylib" "$target/python/lib/"
@@ -26,18 +26,31 @@ rsync -a --exclude __pycache__ --exclude include --exclude share --exclude cmake
 rsync -a --exclude __pycache__ --exclude tests --exclude '*.pyi' "$site/numpy" "$site/tokenizers" "$packages/"
 cp nonstream/{__init__,network,recognizer,resources,weights,serve}.py "$target/nonstream/"
 cp manifest.json "$target/"
-mkdir -p "$target/assets/model/common" "$target/assets/model/metal"
-cp assets/model/common/parameters.bin "$target/assets/model/common/"
-cp assets/model/metal/prompt.json "$target/assets/model/metal/"
-cp assets/model/metal/tokenizer.json "$target/assets/model/metal/"
+cp tools/bootstrap_assets.py "$target/tools/"
+cp macos/Voxt/Tokenizers-LICENSE.txt "$target/Licenses/"
+for component in mlx mlx_metal numpy; do
+    cp -R "$site"/"$component"-*.dist-info/licenses "$target/Licenses/$component"
+done
 python="$target/python/bin/voxt-second-pass"
+# Remove build-machine prefixes from the embedded runtime's configuration.
+xcrun install_name_tool -id "@rpath/libpython$version.dylib" "$target/python/lib/libpython$version.dylib"
+"$venv/bin/python" -I -B - "$target/python/lib/python$version" "$home" <<'PYTHON'
+from pathlib import Path
+import re
+import sys
+
+base = Path(sys.argv[1])
+for config in [*base.glob('_sysconfigdata_*.py'), base / 'site-packages/numpy/__config__.py']:
+    text = config.read_text().replace(sys.argv[2], '/VoxtLocal/python')
+    text = re.sub(r'(?:/private)?/var/folders/[^/]+/[^/]+/T/[^/\s\'"]+', '/tmp/build', text)
+    config.write_text(text)
+PYTHON
 # The bundle is sealed, so Python must never write byte code into it later.
-"$python" -I -m compileall -q --invalidation-mode unchecked-hash "$target/python/lib" "$target/nonstream"
+"$venv/bin/python" -I -B -m compileall -q -f -s "$target" -p /VoxtLocal --invalidation-mode unchecked-hash "$target/python/lib" "$target/nonstream"
 find "$target" -type f \( -name '*.dylib' -o -name '*.so' \) -print0 |
     xargs -0 codesign --force --sign "$identity" --timestamp=none 2> /dev/null
 codesign --force --sign "$identity" --timestamp=none --options runtime \
     --identifier com.nomoat.VoxtLocal.second-pass "$python" 2> /dev/null
-unsigned=$(find "$target" -type f -exec sh -c 'head -c 4 "$1" | xxd -p | grep -qE "^(cffaedfe|cafebabe)$"' _ {} \; -print |
+unsigned=$(find "$target" -type f \( -name '*.so' -o -name '*.dylib' -o -name voxt-second-pass \) -print |
     while IFS= read -r file; do codesign --verify --strict "$file" 2>/dev/null || echo "$file"; done)
 [[ -z "$unsigned" ]] || { printf 'Not signed:\n%s\n' "$unsigned" >&2; exit 1; }
-VOXT_CHECK_NETWORK=1 "$python" -I -B "$target/nonstream/serve.py"

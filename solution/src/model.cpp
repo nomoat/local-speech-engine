@@ -23,6 +23,8 @@ namespace {
 constexpr size_t kShard = 64u << 20;
 #ifndef ASR_EXTERNAL_DATA
 constexpr auto kCache = "cpu";
+#endif
+#if !defined(ASR_EXTERNAL_DATA) || defined(ASR_DESKTOP_DATA)
 
 // The static files have no tensor names, shapes or version header. Check their
 // identity before using this particular model's layout. These cover weights only.
@@ -38,6 +40,8 @@ std::shared_ptr<const uint8_t> mapShard(const std::filesystem::path& folder, int
     return mapVerified(folder / ("0_0_0_0_" + std::to_string(index) + ".static"), kShard, kDigests[index]);
 }
 
+#endif
+#ifndef ASR_EXTERNAL_DATA
 Parameters embeddedParameters() {
     Parameters p;
     std::copy_n(cmvn::mean, kBands, p.mean);
@@ -120,6 +124,12 @@ struct Layout {
 };
 
 } // namespace
+
+#ifdef ASR_DESKTOP_DATA
+std::shared_ptr<const uint8_t> desktopShard(const std::filesystem::path& folder, size_t index) {
+    return mapShard(folder, static_cast<int>(index));
+}
+#endif
 
 std::shared_ptr<const uint8_t> mapVerified(const std::filesystem::path& path, size_t bytes,
                                            std::string_view sha256) {

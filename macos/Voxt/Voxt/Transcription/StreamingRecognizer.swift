@@ -48,7 +48,7 @@ final class LocalSpeechStream: LiveRecognizing, @unchecked Sendable {
         }
         worker.executableURL = executable
         worker.arguments = arguments
-        worker.environment = [:]
+        worker.environment = ["ASR_MODEL": SecondPass.modelDirectory.path]
         worker.standardInput = input
         worker.standardOutput = output
         worker.standardError = FileHandle.nullDevice

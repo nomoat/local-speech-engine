@@ -32,7 +32,7 @@ Use short packets, for example 640 bytes for 20 ms. Each step consumes 160 ms of
 
 The [setup script](../tools/bootstrap_assets.py) checks the five 64 MiB CPU shards against the pinned [manifest](../manifest.json). The engine maps `cpu/0_0_0_0_0.static` through `cpu/0_0_0_0_4.static` read-only. It checks the size and SHA-256 of each shard.
 
-The engine searches `ASR_MODEL`, then `$ASR_ASSETS/model`, then `../assets/model` relative to the executable. Build after running setup so the linker can include the local vocabulary.
+The engine searches `ASR_MODEL`, then `$ASR_ASSETS/model`, then `../assets/model` relative to the executable. Keep the verified vocabulary and calibration in `common/` next to `cpu/`. The command reads both files at startup.
 
 ## Method and limits
 
