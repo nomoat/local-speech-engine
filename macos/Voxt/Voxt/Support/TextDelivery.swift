@@ -1,10 +1,14 @@
 import AppKit
 import ApplicationServices
+import OSLog
 
 /// Capture the destination before showing the non-activating recording panel.
 /// Recovered sessions have no target and never enter the delivery path.
 @MainActor
 final class TextDelivery {
+    /// How each dictation reached its destination, and what had the focus.
+    /// Never the text.
+    private static let log = Logger(subsystem: "com.nomoat.VoxtLocal", category: "delivery")
     let pid: pid_t?
     private var original: AXUIElement?
     private var insertion: InlineInsertion?
@@ -198,28 +202,56 @@ final class TextDelivery {
               NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return saved }
         // Nothing was typed yet. The text goes to the input that has the
         // focus now, in the application where the dictation started.
-        guard AXIsProcessTrusted(), let field = Self.focusedInput(timeout: 0.35) else { return manual() }
-        guard valid(field) else { return saved }
+        guard AXIsProcessTrusted() else { return manual() }
+        // Target the original process. Never read the old clipboard or
+        // synthesize a Return key.
+        func paste() -> String {
+            guard let source = CGEventSource(stateID: .hidSystemState),
+                  let down = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false),
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  Self.copy(text) else { return saved }
+            down.flags = .maskCommand
+            up.flags = .maskCommand
+            down.postToPid(pid)
+            up.postToPid(pid)
+            return "Pasted"
+        }
+        guard let field = Self.focusedInput(timeout: 0.35) else {
+            // Some applications draw their own interface and tell
+            // Accessibility nothing about it (WeChat 4). Where the focus is
+            // stays unknown, so paste, as the original Voxt always does.
+            Self.log.notice("delivery=paste focus=none")
+            return paste()
+        }
+        let role = Self.attribute(field, kAXRoleAttribute) as? String ?? "none"
+        guard valid(field) else {
+            Self.log.notice("delivery=history focus=\(role, privacy: .public) reason=invalid")
+            return saved
+        }
+        if [kAXWindowRole, kAXApplicationRole, kAXUnknownRole].contains(role) {
+            // The application names only itself or its window: the same case.
+            Self.log.notice("delivery=paste focus=\(role, privacy: .public)")
+            return paste()
+        }
         if !Self.isWeb(field) {
             switch Self.write(text, to: field) {
-            case .inserted: return "Inserted"
-            case .unknown: return saved // Never retry a possibly completed insertion.
+            case .inserted:
+                Self.log.notice("delivery=write focus=\(role, privacy: .public)")
+                return "Inserted"
+            case .unknown:
+                Self.log.notice("delivery=history focus=\(role, privacy: .public) reason=unconfirmed")
+                return saved // Never retry a possibly completed insertion.
             case .ignored: break
             }
         }
-        guard Self.acceptsPaste(field) else { return manual() }
-        // Target the original process. Never read the old clipboard or
-        // synthesize a Return key.
-        guard let source = CGEventSource(stateID: .hidSystemState),
-              let down = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false),
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-              Self.copy(text) else { return saved }
-        down.flags = .maskCommand
-        up.flags = .maskCommand
-        down.postToPid(pid)
-        up.postToPid(pid)
-        return "Pasted"
+        guard Self.acceptsPaste(field) else {
+            // The focus is on something that is known not to take text.
+            Self.log.notice("delivery=copy focus=\(role, privacy: .public)")
+            return manual()
+        }
+        Self.log.notice("delivery=paste focus=\(role, privacy: .public)")
+        return paste()
     }
 
     enum Write { case inserted, ignored, unknown }
