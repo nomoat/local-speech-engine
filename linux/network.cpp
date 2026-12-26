@@ -1,4 +1,4 @@
-// The second-pass network of nonstream/network.py for x86-64 with AVX-512.
+// The second-pass network of nonstream/network.py for x86-64 with AVX-512, or with AVX2 and FMA.
 // Same 4-bit weights. Activations stay in 32-bit float (MLX uses 16-bit).
 #include <algorithm>
 #include <cmath>
@@ -45,6 +45,7 @@ struct Linear {
             y[i] =
                 (int(w.get()[(size_t(o / 16) * (in / 8) + i / 8) * 16 + o % 16] >> (4 * (i % 8)) & 15) - 8) * scale[o];
     }
+#if defined(__AVX512F__)
     template <int R> void tile(int t, const float* x, float* y) const {
         const auto codes = _mm512_setr_ps(-8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7);
         const uint32_t* p = w.get() + size_t(t) * (in / 8) * 16;
@@ -70,6 +71,53 @@ struct Linear {
                              _mm512_fmadd_ps(v, _mm512_loadu_ps(&scale[t * 16]), _mm512_loadu_ps(&bias[t * 16])));
         }
     }
+#elif defined(__AVX2__) && defined(__FMA__)
+    // The same operations on half as many lanes.
+    template <int R> void tile(int t, const float* x, float* y) const {
+        constexpr int A = R == 1 ? 4 : R == 2 ? 2 : 1;
+        constexpr int H = R == 8 ? 1 : 2; // Eight rows leave registers for half a tile at a time.
+        // With the top bit flipped, a code at the top of a lane is the coefficient times 2^28, as a signed integer.
+        const auto flip = _mm256_set1_epi32(int(0x88888888u)), top = _mm256_set1_epi32(int(0xf0000000u));
+        const auto unit = _mm256_set1_ps(0x1p-28f);
+        for (int first = 0; first < 2; first += H) {
+            const uint32_t* p = w.get() + size_t(t) * (in / 8) * 16 + first * 8;
+            __m256 s[R][A][H];
+            for (auto& a : s)
+                for (auto& b : a)
+                    for (auto& v : b) v = _mm256_setzero_ps();
+            for (int i = 0; i < in; i += 8, p += 16) {
+                __m256i v[H];
+                for (int h = 0; h < H; ++h)
+                    v[h] = _mm256_xor_si256(_mm256_load_si256(reinterpret_cast<const __m256i*>(p + h * 8)), flip);
+                if (R == 1) _mm_prefetch(reinterpret_cast<const char*>(p + 256), _MM_HINT_T0);
+#pragma GCC unroll 8
+                for (int k = 0; k < 8; ++k) {
+                    __m256 f[H];
+#pragma GCC unroll 2
+                    for (int h = 0; h < H; ++h)
+                        f[h] = _mm256_cvtepi32_ps(_mm256_and_si256(_mm256_slli_epi32(v[h], 28 - 4 * k), top));
+#pragma GCC unroll 8
+                    for (int r = 0; r < R; ++r) {
+                        const auto a = _mm256_set1_ps(x[size_t(r) * in + i + k]);
+#pragma GCC unroll 2
+                        for (int h = 0; h < H; ++h) s[r][k % A][h] = _mm256_fmadd_ps(f[h], a, s[r][k % A][h]);
+                    }
+                }
+            }
+            for (int r = 0; r < R; ++r)
+                for (int h = 0; h < H; ++h) {
+                    const int o = t * 16 + (first + h) * 8;
+                    auto v = s[r][0][h];
+                    for (int a = 1; a < A; ++a) v = _mm256_add_ps(v, s[r][a][h]);
+                    _mm256_storeu_ps(
+                        y + size_t(r) * out + o,
+                        _mm256_fmadd_ps(v, _mm256_mul_ps(_mm256_loadu_ps(&scale[o]), unit), _mm256_loadu_ps(&bias[o])));
+                }
+        }
+    }
+#else
+#error "The network needs AVX-512, or AVX2 with FMA."
+#endif
     void operator()(const float* x, int rows, float* y) const {
 #pragma omp parallel for schedule(static) num_threads(threads)
         for (int t = 0; t < out / 16; ++t) {

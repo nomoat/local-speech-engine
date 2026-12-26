@@ -1,9 +1,9 @@
 #!/bin/sh
 # Build the streaming worker and the second-pass network on x86-64 Linux.
-# Needs GCC 13 or later, the OpenSSL headers and a processor with AVX512-VNNI.
+# Needs GCC 13 or later and the OpenSSL headers. The target needs AVX512-VNNI, or AVX2 with FMA.
+# ASR_ARCH: the -march value and more target options (default: this processor). ASR_OUT: the output folder.
 set -eu
 cd "$(dirname "$0")"
-grep -q avx512_vnni /proc/cpuinfo || { echo "This processor has no AVX512-VNNI." >&2; exit 1; }
 arch="-march=${ASR_ARCH:-native} -mprefer-vector-width=512"
 build=$(mktemp -d ./build.XXXXXXXX)
 trap 'rm -rf "$build"' EXIT
@@ -21,4 +21,5 @@ g++ -std=c++20 -O3 $arch -ffast-math -fopenmp -shared -fPIC -Wall -Wextra networ
 for job in $jobs; do wait "$job"; done
 g++ -fopenmp "$build"/*.o -lcrypto -o "$build/stream-worker"
 if [ -n "${KEEP_OBJECTS:-}" ]; then mkdir -p "$KEEP_OBJECTS" && cp "$build"/*.o "$KEEP_OBJECTS"; fi
-mv -f "$build/stream-worker" "$build/libnet.so" .
+mkdir -p "${ASR_OUT:=.}"
+mv -f "$build/stream-worker" "$build/libnet.so" "$ASR_OUT"

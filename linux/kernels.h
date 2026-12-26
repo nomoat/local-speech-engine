@@ -2,7 +2,12 @@
 #include <arm_neon.h>
 #include <cstdint>
 namespace asr {
-// Same interface as the arm64 TileProduct in solution/src/kernels.h, for AVX512-VNNI.
+// Same interface as the arm64 TileProduct in solution/src/kernels.h, for AVX512-VNNI or AVX2.
+#if defined(__AVX512VNNI__)
+using Integers = __m512i;
+#else
+using Integers = __m256i;
+#endif
 class TileProduct {
 public:
     static constexpr int kMaxInput = 5120;
@@ -22,7 +27,7 @@ private:
     bool bytes = false;
     int32_t start[4]{};
     alignas(64) int32_t q[4][kMaxInput / 4]; // Four quantized inputs per value.
-    void store(int r, int output, __m512i sum, const float* scales) const;
+    void store(int r, int output, Integers sum, const float* scales) const;
     template <int R> void nibbles(int first, int last) const;
     template <int R> void wholeBytes(int first, int last) const;
 };

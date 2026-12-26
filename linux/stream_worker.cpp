@@ -4,6 +4,7 @@
 //   R <u32 keep>   start again with only the last `keep` samples of the audio
 //   T <u32 keep>   forget all but the last `keep` samples, without starting again
 //   F              flush the delayed text and start again
+//   Z              forget everything, for a new client. The answer is {"stream":"fresh"}.
 // stdout: JSON lines. `gen` counts the starts, `at` the samples read since then.
 #include "desktop_data.h"
 #include "streaming.h"
@@ -101,6 +102,15 @@ int main(int, char** argv) try {
             busy = 0;
             shown.clear();
             audio.clear();
+        } else if (kind == 'Z') {
+            stream.reset();
+            gen = 0;
+            at = 0;
+            busy = 0;
+            shown.clear();
+            audio.clear();
+            std::printf("{\"stream\":\"fresh\"}\n");
+            std::fflush(stdout);
         }
     }
 } catch (const std::exception& e) {

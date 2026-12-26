@@ -20,6 +20,8 @@ node_modules/
 /linux/client/asr-remote
 /linux/.token
 /linux/.stdin
+/linux/bin/
+/linux/cloud-run/service.json
 build.*/
 
 # Local model assets. Keep weight files out of Git.

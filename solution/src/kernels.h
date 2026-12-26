@@ -1,7 +1,7 @@
 #pragma once
 
 #if defined(__linux__)
-#include "../../linux/kernels.h" // AVX512-VNNI
+#include "../../linux/kernels.h" // AVX512-VNNI or AVX2
 #else
 
 #include "dot_product.h"

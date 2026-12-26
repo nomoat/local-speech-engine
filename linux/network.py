@@ -37,7 +37,7 @@ def features(samples):
 
 C = ctypes
 P = C.c_void_p
-lib = C.CDLL(str(Path(__file__).with_name("libnet.so")))
+lib = C.CDLL(os.environ.get("ASR_BUILD", str(Path(__file__).parent)) + "/libnet.so")
 lib.net_new.restype = P
 lib.net_linear.argtypes = [P, C.c_char_p, C.c_int, C.c_int, P, P, P]
 lib.net_array.argtypes = [P, C.c_char_p, P, C.c_size_t]

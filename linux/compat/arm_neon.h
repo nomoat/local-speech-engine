@@ -67,7 +67,7 @@ inline float32x4_t vmulq_n_f32(float32x4_t a, float b) {
     return a * b;
 }
 inline float32x4_t vrndnq_f32(float32x4_t a) {
-    return _mm_roundscale_ps(a, 0);
+    return _mm_round_ps(a, 0); // To the nearest, ties to even.
 }
 inline float32x4_t vmaxq_f32(float32x4_t a, float32x4_t b) {
     return _mm_max_ps(a, b);
