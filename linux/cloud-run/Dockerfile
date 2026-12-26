@@ -1,6 +1,6 @@
 # Both recognizers for Cloud Run. The build context holds only the files that deploy.sh selects.
 FROM python:3.13-slim-trixie AS models
-RUN pip install --no-cache-dir --root-user-action=ignore huggingface_hub==1.2.3
+RUN pip install --no-cache-dir --root-user-action=ignore huggingface_hub==2.8.0
 WORKDIR /app
 COPY manifest.json ./
 COPY tools tools
