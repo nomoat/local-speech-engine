@@ -1,9 +1,9 @@
 #!/bin/sh
-# Create or update one private Cloud Run service: 2 vCPU, 4 GiB, one client at a time, no instance when idle.
+# Create or update one private Cloud Run service: 4 GiB, one client at a time, no instance when idle.
 # usage: linux/cloud-run/deploy.sh <project> <region> <service> <Google account>
 # The account deploys the service and is the only one that this script lets call it. The script builds the
 # committed files. It stops when a service, image repository or service account of that name is not its own.
-# ASR_MIN=1 keeps one instance running, so there is no cold start.
+# ASR_CPU: the number of virtual processors, 2 by default. ASR_MIN=1 keeps one instance running.
 #
 # The login may be on a machine without this repository. Write the source archive here, unpack it there, and
 # give its full path in ASR_SOURCE:  linux/cloud-run/deploy.sh --pack source.tgz
@@ -26,6 +26,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 g() { gcloud "$@" --project "$project" --account "$account" --quiet; }
 runner=$name@$project.iam.gserviceaccount.com
+cpu=${ASR_CPU:-2}
+# From four processors on, two stay free for the streaming text, which runs while the second pass works.
+if [ "$cpu" -ge 4 ]; then streaming=2 second=$((cpu - 2)); else streaming=1 second=$cpu; fi
 stop() { echo "$1 already exists and is not from this script." >&2; exit 1; }
 
 # Lists show what exists. A failed list stops the script here, so a missing permission never looks like a free name.
@@ -84,7 +87,8 @@ spec:
       containers:
         - image: $image@$digest
           ports: [{name: http1, containerPort: 8080}]
-          resources: {limits: {cpu: '2', memory: 4Gi}}
+          resources: {limits: {cpu: '$cpu', memory: 4Gi}}
+          env: [{name: ASR_THREADS, value: '$streaming'}, {name: NS_THREADS, value: '$second'}]
           startupProbe:
             httpGet: {path: /ready, port: 8080}
             periodSeconds: 5

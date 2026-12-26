@@ -29,7 +29,7 @@ COPY manifest.json ./
 COPY nonstream nonstream
 COPY linux/session.py linux/cloud_run.py linux/second_pass.py linux/network.py linux/
 USER asr
-# Two virtual processors. The streaming text needs one thread and no waiting for others. The second pass
+# For two virtual processors. deploy.sh sets the threads for more. The streaming text needs one thread and no waiting for others. The second pass
 # uses both at a lower priority. Threads that wait give the processor back soon. No fixed places.
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/tmp \
     ASR_THREADS=1 NS_THREADS=2 ASR_PIN=0 GOMP_SPINCOUNT=2000 OPENBLAS_NUM_THREADS=1
