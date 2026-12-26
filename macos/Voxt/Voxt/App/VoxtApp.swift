@@ -29,6 +29,8 @@ enum AppPreferenceKey {
     static let overlayPosition = "overlayPosition"
     static let inlineDictation = "inlineDictation"
     static let autoCopyWhenNoFocusedInput = "autoCopyWhenNoFocusedInput"
+    static let secondPass = "secondPass"
+    static let hotwords = "hotwords"
     static let launchAtLogin = "launchAtLogin"
     static let showInDock = "showInDock"
 }
@@ -65,6 +67,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Int((ProcessInfo.processInfo.systemUptime - time) * 1000)
     }
     private var transcriber: LocalTranscriber?
+    private let secondPass = SecondPassEngine()
     private var destination: TextDelivery?
     private var requestID: UUID?
     private var hideTask: DispatchWorkItem?
@@ -90,7 +93,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             defaults.set(previous ?? "", forKey: AppPreferenceKey.selectedInputDeviceUID)
         }
         UserDefaults.standard.register(defaults: [AppPreferenceKey.autoCopyWhenNoFocusedInput: true,
-                                                 AppPreferenceKey.inlineDictation: true])
+                                                 AppPreferenceKey.inlineDictation: true,
+                                                 AppPreferenceKey.secondPass: true])
         AppBehaviorController.applyDockVisibility(showInDock: UserDefaults.standard.bool(forKey: AppPreferenceKey.showInDock))
         do {
             try LocalStorage.prepare(LocalStorage.home)
@@ -259,7 +263,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func begin() {
         do {
             let draft = try DictationDraft.start()
-            let recorder = LocalTranscriber(draft: draft)
+            let settings = UserDefaults.standard
+            let polish = settings.bool(forKey: AppPreferenceKey.secondPass)
+                ? secondPass?.begin(hotwords: Hotwords.parse(settings.string(forKey: AppPreferenceKey.hotwords) ?? ""))
+                : nil
+            let recorder = LocalTranscriber(draft: draft, polish: polish)
             transcriber = recorder
             phase = .recording
             let preferred = UserDefaults.standard.string(forKey: AppPreferenceKey.selectedInputDeviceUID) ?? ""
@@ -341,7 +349,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if sounds && !startFailed { interactionSoundPlayer.playEnd() }
 
         let draft = recorder.draft
-        recorder.stopRecording { [weak self] result, failed in
+        recorder.stopRecording(polish: !interrupted) { [weak self] result, failed in
             guard let self else { return }
             self.transcriber = nil
             self.phase = .idle

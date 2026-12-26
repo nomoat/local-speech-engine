@@ -66,6 +66,8 @@ xcrun clang -arch arm64 -mmacosx-version-min=26.0 -O2 -c "$PROJECT/Voxt/Support/
 )
 codesign --force --sign "$identity" --timestamp=none --options runtime \
     --identifier com.nomoat.VoxtLocal.asr-engine "$helper"
+# The second pass: a private Python with MLX. Its weights are not in the bundle.
+"$PROJECT/bundle-second-pass.sh" "$resources/SecondPass" "$identity"
 codesign --force --sign "$identity" --timestamp=none --options runtime \
     --entitlements "$PROJECT/Voxt/Voxt.entitlements" "$bundle"
 codesign --verify --deep --strict "$bundle"
@@ -75,6 +77,7 @@ if [[ "$identity" != "-" ]]; then
 fi
 VOXT_CHECK_NETWORK=1 "$bundle/Contents/MacOS/Voxt Local"
 VOXT_CHECK_NETWORK=1 "$helper"
+VOXT_CHECK_NETWORK=1 "$resources/SecondPass/python/bin/voxt-second-pass" -I -B "$resources/SecondPass/nonstream/serve.py"
 "$helper" assets/samples/public_01.pcm | cmp - <(python3 -c 'import json, sys; print(json.load(sys.stdin))' < assets/samples/public_01.expected.json)
 if [[ -e "$APP" ]]; then
     [[ $(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist") == com.nomoat.VoxtLocal ]]

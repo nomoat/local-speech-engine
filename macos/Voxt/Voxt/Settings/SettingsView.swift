@@ -32,6 +32,8 @@ struct SettingsView: View {
                                 switch selectedTab {
                                 case .general:
                                     GeneralSettingsView()
+                                case .polish:
+                                    PolishSettingsView()
                                 case .hotkey:
                                     HotkeySettingsView()
                                 case .about:

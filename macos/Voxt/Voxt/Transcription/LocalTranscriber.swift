@@ -71,6 +71,7 @@ final class PCMConverter {
 
 /// Write and recognize the same incoming samples on separate serial queues.
 /// The mic never waits on inference. Stop drains the disk queue first.
+/// The second pass hears the same samples and may rewrite the finished text.
 final class RecordingStream: @unchecked Sendable {
     private let lock = NSLock()
     private let io = DispatchQueue(label: "VoxtLocal.pcm", qos: .userInitiated)
@@ -79,16 +80,18 @@ final class RecordingStream: @unchecked Sendable {
     private var generation = 0
     private let writer: PCMWriter
     private let draft: DictationDraft
+    private let polish: PolishSession?
     private let level: (Float, Int) -> Void
     private let failure: () -> Void
     private var closed = false
     private var captureFailed = false
     private var writeFailed = false
 
-    init(draft: DictationDraft, engine: SegmentRecognizing,
+    init(draft: DictationDraft, engine: SegmentRecognizing, polish: PolishSession? = nil,
          level: @escaping (Float, Int) -> Void, preview: @escaping (String) -> Void,
          failure: @escaping () -> Void) {
         self.draft = draft
+        self.polish = polish
         self.level = level
         self.failure = failure
         let queue = inference
@@ -96,6 +99,7 @@ final class RecordingStream: @unchecked Sendable {
         queue.async { session.prepare() }
         writer = PCMWriter(draft: draft, samplesReady: { pcm in
             queue.async { session.append(pcm) }
+            polish?.append(pcm)
         }, sealed: { file in
             queue.async { session.seal(file) }
         })
@@ -152,7 +156,11 @@ final class RecordingStream: @unchecked Sendable {
         }
     }
 
-    func finish(_ completion: @escaping (Transcript?, Bool) -> Void) {
+    /// How long the end of a dictation waits for the second pass. One
+    /// segment of at most 18.5 s remains by then, and it takes about a second.
+    static let polishWait: TimeInterval = 6
+
+    func finish(polish wanted: Bool = true, _ completion: @escaping (Transcript?, Bool) -> Void) {
         lock.lock()
         guard !closed else { lock.unlock(); return }
         closed = true
@@ -164,8 +172,16 @@ final class RecordingStream: @unchecked Sendable {
             do { try writer.seal() } catch { writeFailed = true }
             return writeFailed || streamFailed
         }
-        inference.async { [draft] in
-            let result = try? draft.collect()
+        // Both recognizers finish the same audio at the same time.
+        if wanted && !interrupted { polish?.end() } else { polish?.cancel() }
+        inference.async { [draft, polish] in
+            var result = try? draft.collect()
+            if wanted, !interrupted, let streaming = result, streaming.missing == 0, !streaming.text.isEmpty,
+               let text = polish?.result(timeout: Self.polishWait), SecondPass.accepts(text, for: streaming.text) {
+                result = streaming.with(text: text)
+            } else {
+                polish?.cancel()
+            }
             DispatchQueue.main.async { completion(result, interrupted) }
         }
     }
@@ -186,6 +202,7 @@ final class LocalTranscriber {
     let draft: DictationDraft
     private let makeInput: () -> MicrophoneInput
     private let recognizer: SegmentRecognizing
+    private let polish: PolishSession?
     private var stream: RecordingStream?
     private var input: MicrophoneInput?
     private var watchdog: Timer?
@@ -198,10 +215,11 @@ final class LocalTranscriber {
     private var receivedAudio = false
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-    init(draft: DictationDraft, recognizer: SegmentRecognizing = LocalEngine(),
+    init(draft: DictationDraft, recognizer: SegmentRecognizing = LocalEngine(), polish: PolishSession? = nil,
          makeInput: @escaping () -> MicrophoneInput = { QueueMicrophone() }) {
         self.draft = draft
         self.recognizer = recognizer
+        self.polish = polish
         self.makeInput = makeInput
     }
 
@@ -212,7 +230,7 @@ final class LocalTranscriber {
         self.device = device
         self.connecting = connecting
         self.interrupted = interrupted
-        stream = RecordingStream(draft: draft, engine: recognizer, level: { [weak self] value, seconds in
+        stream = RecordingStream(draft: draft, engine: recognizer, polish: polish, level: { [weak self] value, seconds in
             guard let self, self.stream != nil, self.input != nil else { return }
             self.receivedAudio = true
             if self.connectedAt == nil { self.connectedAt = self.now }
@@ -262,15 +280,21 @@ final class LocalTranscriber {
         interrupted?(!receivedAudio)
     }
 
-    func stopRecording(_ completion: @escaping (Transcript?, Bool) -> Void) {
+    /// `polish: false` keeps the streaming text: a canceled or interrupted
+    /// dictation goes to the history only and nobody waits for it.
+    func stopRecording(polish wanted: Bool = true, _ completion: @escaping (Transcript?, Bool) -> Void) {
         watchdog?.invalidate()
         watchdog = nil
         interrupted = nil
         connecting = nil
         input?.stop()
         input = nil
-        guard let stream else { completion(try? draft.collect(), true); return }
+        guard let stream else {
+            polish?.cancel()
+            completion(try? draft.collect(), true)
+            return
+        }
         self.stream = nil
-        stream.finish(completion)
+        stream.finish(polish: wanted, completion)
     }
 }

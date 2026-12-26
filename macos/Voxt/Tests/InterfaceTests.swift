@@ -300,12 +300,16 @@ struct InterfaceTests {
                 precondition(insertion.append("Edit", to: element) == .unsafe)
                 precondition(insertion.append("Local dictation", to: element) == .inserted)
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+                precondition(!early.replace(with: "Error", in: element), "a stale caret must not replace text")
+                precondition(insertion.replace(with: "Local dictation, revised.", in: element) &&
+                             insertion.sent == "Local dictation, revised.", "the second-pass text replaces what was typed")
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
                 precondition(!early.retract(from: element), "a stale caret must not delete text")
                 precondition(insertion.retract(from: element))
                 precondition(!insertion.retract(from: element))
                 child.waitUntilExit()
                 precondition(child.terminationStatus == 0)
-                print("PASS  streamed into an isolated NSTextView, rejected stale carets and duplicates, took the text back on cancel, without the clipboard")
+                print("PASS  streamed into an isolated NSTextView, rejected stale carets and duplicates, replaced it with the second-pass text, took the text back on cancel, without the clipboard")
                 print("PASS  a write that the field ignored did not count as typed, and a real write did")
                 return
             }

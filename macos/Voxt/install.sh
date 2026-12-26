@@ -40,5 +40,11 @@ ditto "$source_app" "$work/Voxt Local.app"
 codesign --verify --deep --strict "$work/Voxt Local.app"
 if [[ -d "$destination" ]]; then mv "$destination" "$work/previous.app"; fi
 mv "$work/Voxt Local.app" "$destination"
+# Use the locally installed optional refinement files.
+if [[ -f assets/model/metal/prompt.json ]]; then
+    copy="$HOME/Library/Application Support/Voxt Local/SecondPass"
+    mkdir -p "$copy"
+    cp -n assets/model/metal/*.metal.weight assets/model/metal/prompt.json "$copy/"
+fi
 open -g "$destination" --args --setup
 printf 'Opened %s\n' "$destination"

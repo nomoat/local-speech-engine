@@ -12,7 +12,8 @@ final class TextDelivery {
 
     /// Never read or replace the user's existing text. A streaming update
     /// may only append to our last insertion, at the expected UTF-16 offset.
-    /// A cancel may take that insertion back, after it checks that the text
+    /// A cancel may take that insertion back, and the end of a dictation may
+    /// exchange it for the second-pass text, after a check that the text
     /// before the caret is exactly what this session sent.
     /// Some applications answer success to a write and ignore it. A write
     /// counts only when the caret moved by exactly its length.
@@ -61,7 +62,13 @@ final class TextDelivery {
         }
 
         @MainActor
-        mutating func retract(from field: AXUIElement) -> Bool {
+        mutating func retract(from field: AXUIElement) -> Bool { replace(with: "", in: field) }
+
+        /// Exchange what this session typed for `text`. False leaves the
+        /// typed text as it is, or reports a write that the field did not
+        /// confirm.
+        @MainActor
+        mutating func replace(with text: String, in field: AXUIElement) -> Bool {
             let length = sent.utf16.count
             guard length > 0, caret >= length, Self.offset(field) == caret else { return false }
             func select(_ location: Int, _ length: Int) -> Bool {
@@ -73,14 +80,14 @@ final class TextDelivery {
             guard select(caret - length, length) else { return false }
             var selected: CFTypeRef?
             guard AXUIElementCopyAttributeValue(field, kAXSelectedTextAttribute as CFString,
-                                                &selected) == .success, selected as? String == sent else {
+                                                &selected) == .success, selected as? String == sent,
+                  TextDelivery.replaceSelection(field, text: text) == .success else {
                 _ = select(caret, 0)
                 return false
             }
-            guard TextDelivery.replaceSelection(field, text: "") == .success else { return false }
-            caret -= length
-            sent = ""
-            return true
+            caret += text.utf16.count - length
+            sent = text
+            return Self.offset(field) == caret
         }
 
         private static func offset(_ field: AXUIElement) -> Int? {
@@ -136,6 +143,13 @@ final class TextDelivery {
         _ = insertion?.retract(from: field)
     }
 
+    /// The second pass rewrote text that is already in the field.
+    private func revise(_ text: String) -> Bool {
+        guard !moved, let original, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let field = Self.focusedInput(), CFEqual(original, field), valid(field) else { return false }
+        return insertion?.replace(with: text, in: field) ?? false
+    }
+
     static func copy(_ text: String) -> Bool {
         let pasteboard = NSPasteboard.general
         pasteboard.prepareForNewContents(with: .currentHostOnly)
@@ -148,9 +162,16 @@ final class TextDelivery {
 
     func deliver(_ text: String, copyIfNeeded: Bool) -> String {
         let saved = "Saved in History"
-        // A short utterance may have produced its first text during the
-        // drain. Apply exactly the same caret guard as on an earlier update.
-        if insertion != nil { update(text) }
+        if let typed = insertion?.sent, !typed.isEmpty, !text.utf8.starts(with: typed.utf8) {
+            // The second pass changed text that is already in the field.
+            if !revise(text) {
+                return moved ? "Insertion stopped. See History." : "Live text inserted. See History for edits."
+            }
+        } else if insertion != nil {
+            // A short utterance may have produced its first text during the
+            // drain. Apply exactly the same caret guard as on an earlier update.
+            update(text)
+        }
         if let insertion {
             return insertion.sent == text ? "Inserted" : "Insertion stopped. See History."
         }

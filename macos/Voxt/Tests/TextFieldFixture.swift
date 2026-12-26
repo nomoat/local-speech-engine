@@ -34,10 +34,12 @@ window.contentView = content
 window.makeFirstResponder(input)
 window.orderBack(nil)
 var complete = false
+var revised = false
 Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     if deaf.string != "quiet" { exit(2) }
     if input.string == "beforeLocal dictationafter" && plain.string == "Write" { complete = true }
-    if complete && input.string == "beforeafter" && input.selectedRange() == NSRange(location: 6, length: 0) {
+    if complete && input.string == "beforeLocal dictation, revised.after" { revised = true }
+    if revised && input.string == "beforeafter" && input.selectedRange() == NSRange(location: 6, length: 0) {
         exit(0)
     }
 }
