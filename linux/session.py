@@ -12,7 +12,8 @@ from pathlib import Path
 
 here = Path(__file__).resolve().parent
 root = here.parent
-env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "OPENBLAS_NUM_THREADS")} | {
+kept = ("PATH", "HOME", "LANG", "OPENBLAS_NUM_THREADS", "LD_LIBRARY_PATH", "NS_DEVICE")
+env = {k: v for k, v in os.environ.items() if k in kept or k.startswith(("NVIDIA_", "CUDA_"))} | {
     "ASR_THREADS": os.environ.get("ASR_THREADS", "4"),
     "NS_THREADS": os.environ.get("NS_THREADS", "8"),
     "GOMP_SPINCOUNT": os.environ.get("GOMP_SPINCOUNT", "200000"),
@@ -170,7 +171,8 @@ class Second(Worker):
         self.session = 0
         super().__init__(
             "second pass",
-            ["nice", "-n", "5", sys.executable, str(here / "second_pass.py")],
+            # On a GPU it needs little of the processor, but at once.
+            [*(("nice", "-n", "5") if "NS_DEVICE" not in env else ()), sys.executable, str(here / "second_pass.py")],
             places(0, env["NS_THREADS"]),
         )
 

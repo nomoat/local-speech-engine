@@ -53,6 +53,24 @@ linux/cloud-run/listen.py --hotword Voxt -- ffmpeg -loglevel error -f avfoundati
 
 The events are those of [asr-live](../../live/README.md#events). `--timeout` is the time to wait for the second pass, 60 seconds by default. After that the streaming text stays.
 
+## With a GPU
+
+[linux/gpu](../gpu/) runs the second pass on one NVIDIA L4. The streaming recognizer stays on the processor. The encoder and the first decoder step use PyTorch with 16-bit weights. [decoder.cu](../gpu/decoder.cu) then does one token at a time on the original 4-bit weights. `NS_DEVICE=cuda` selects it. Without the GPU the server does not start. It never falls back to the processor.
+
+Build `linux/gpu/Dockerfile` from the files that `deploy.sh --pack` selects. `deploy.sh` itself does not deploy this image. The service needs 1 `nvidia-l4` without zonal redundancy, 4 virtual processors, 16 GiB, instance-based billing and the gen2 environment.
+
+One L4 in December 2026, the same 11 sentences, through an SSH tunnel with a round trip of about 80 ms. Median and range in milliseconds, by the clock of the client:
+
+| From | To | L4 | 8 virtual processors | 16 cores |
+| --- | --- | ---: | ---: | ---: |
+| Pause found | End of the streaming text | 293 (218–481) | 489 (323–665) | 328 (246–532) |
+| Pause found | Answer of the second pass | 217 (137–499) | – | – |
+| Pause found | Final text | 293 (218–499) | 3069 (1426–5238) | 768 (378–1284) |
+
+Over four runs, 36 of 38 final texts came within 500 ms. The two others were the sentence of 25 seconds. They waited for the streaming text. The final texts were those of the 16 cores. For 14 clips the tokens were also those of the MLX network. The GPU needs about 30 ms for the encoder, 32 ms for the first decoder step and 4.5 ms per token.
+
+An instance was ready 9 to 23 seconds after its start. Cloud Run needed almost 3 minutes more to import the new 10 GB image the first time. At $0.0001867 per second for the GPU, the instance costs about $1.05 per hour, also while it is idle, or about $760 per month if it always runs. **Delete the service to stop the cost.** When the server ended by itself, Cloud Run started a new instance.
+
 ## Behavior
 
 - With a gate, the audio passes through Cloudflare and that machine. Neither stores it.

@@ -48,7 +48,7 @@ def secret(service):
 def dial(service, patience):
     """Connects and waits for the first line. The server sends it when both models are ready for this client."""
     ws = connect(
-        "wss://" + service["url"].removeprefix("https://") + "/",
+        service["url"].replace("http", "ws", 1) + "/",  # http only for a forwarded port of this machine
         additional_headers={"Authorization": "Bearer " + secret(service)},
         compression=None,
         open_timeout=patience,

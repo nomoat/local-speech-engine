@@ -1,12 +1,12 @@
 # Recognition on an x86-64 Linux server
 
-Keep the microphone, the voice detector and the pause rules on the Mac. Run both recognizers on the processor of a Linux server. No GPU is needed. This is an experiment. The Mac app does not use it.
+Keep the microphone, the voice detector and the pause rules on the Mac. Run both recognizers on the processor of a Linux server. The second pass can also run on an NVIDIA GPU. This is an experiment. The Mac app does not use it.
 
 | Part | Where | Source |
 | --- | --- | --- |
 | Voice detector, pause rules, choice of the final text | Mac | [client](client/main.cpp) with [live/driver.h](../live/driver.h), shared with [asr-live](../live/) |
 | Streaming recognizer | Server | [solution/src](../solution/src/) with AVX512-VNNI or AVX2 [kernels](kernels.cpp) |
-| Second pass | Server | [network.cpp](network.cpp) in place of the MLX network |
+| Second pass | Server | [network.cpp](network.cpp) in place of the MLX network, or [gpu](cloud-run/README.md#with-a-gpu) on an NVIDIA GPU |
 
 The model files are the same. The streaming kernels use the same integers as the arm64 kernels. The second pass uses the same 4-bit weights and keeps activations in 32-bit float, where MLX uses 16-bit.
 
@@ -36,7 +36,7 @@ ffmpeg -loglevel error -re -i recording.m4a -ac 1 -ar 16000 -f s16le - |
 linux/stop.sh
 ~~~
 
-`--hotword` and `--timeout` work as in asr-live. The events are those of [asr-live](../live/README.md#events). A `partial` also has its position in the audio, `at`. An `end` and a `final` also have the time spent on the server. A last `network` event reports round trips.
+`--hotword` and `--timeout` work as in asr-live. The events are those of [asr-live](../live/README.md#events). A `partial` also has its position in the audio, `at`. An `end` and a `final` also have the time spent on the server. In a `final`, `second_ms` is when the answer of the second pass arrived. The final text also waits for the end of the streaming text. A last `network` event reports round trips.
 
 ## Behavior
 

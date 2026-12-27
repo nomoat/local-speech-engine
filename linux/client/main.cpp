@@ -188,7 +188,7 @@ class Driver {
         Clock::time_point ended;
         std::optional<std::string> streaming;
         std::optional<Answer> second;
-        double streamMs = 0;
+        double streamMs = 0, secondMs = 0;
         int tries = 0;
     };
     const Options& options;
@@ -227,7 +227,7 @@ class Driver {
         print("{\"event\":\"final\",\"sentence\":" + std::to_string(w.id) + ",\"text\":" + jsonText(text) +
               ",\"source\":\"" + source + "\"" + (reason ? std::string(",\"reason\":\"") + reason + "\"" : "") +
               ",\"ms\":" + number(since(w.ended)) + ",\"server_stream_ms\":" + number(w.streamMs) +
-              ",\"server_second_ms\":" + number(server) + "}");
+              ",\"server_second_ms\":" + number(server) + ",\"second_ms\":" + number(w.secondMs) + "}");
         last = Clock::now();
     }
     // Prints the sentences that are complete, in order.
@@ -334,7 +334,10 @@ class Driver {
                 }
         } else if (a->id) {
             for (auto& w : waiting)
-                if (w.id == *a->id && !w.second) w.second = a;
+                if (w.id == *a->id && !w.second) {
+                    w.second = a;
+                    w.secondMs = since(w.ended);
+                }
         }
         settle();
     }

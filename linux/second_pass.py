@@ -1,11 +1,18 @@
-"""nonstream/serve.py for the x86-64 network: the same frames in, JSON lines out, plus timings."""
+"""nonstream/serve.py for the x86-64 network, or for an NVIDIA GPU with NS_DEVICE=cuda.
+
+The same frames in, JSON lines out, plus timings.
+"""
 
 import json, os, queue, sys, threading, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.umask(0o077)
-from linux import network
+
+if os.environ.get("NS_DEVICE", "cpu") == "cpu":
+    from linux import network
+else:  # Loads only with the GPU. It never falls back to the processor.
+    from linux.gpu import network
 
 sys.modules["nonstream.network"] = network  # recognizer.py then loads without MLX.
 from nonstream.recognizer import Recognizer, join
@@ -28,6 +35,9 @@ def answer(m):
 
 
 model = Recognizer()
+if hasattr(model.network, "warm"):
+    model.network.warm()
+    print("second pass on", network.describe(), file=sys.stderr, flush=True)
 model.transcribe(bytes(32000)) if not os.environ.get("NO_WARMUP") else None
 jobs = queue.Queue()
 threading.Thread(target=read_frames, args=(sys.stdin.buffer, jobs), daemon=True).start()
