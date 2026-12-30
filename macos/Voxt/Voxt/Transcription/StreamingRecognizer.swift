@@ -37,7 +37,8 @@ final class LocalSpeechStream: LiveRecognizing, @unchecked Sendable {
     private var clean = false
     private var stopped = false
 
-    init(executable: URL, arguments: [String], text: @escaping (String) -> Void) throws {
+    init(executable: URL, arguments: [String], models: URL = SecondPass.modelDirectory,
+         text: @escaping (String) -> Void) throws {
         let input = Pipe()
         let output = Pipe()
         request = input.fileHandleForWriting
@@ -48,7 +49,7 @@ final class LocalSpeechStream: LiveRecognizing, @unchecked Sendable {
         }
         worker.executableURL = executable
         worker.arguments = arguments
-        worker.environment = ["ASR_MODEL": SecondPass.modelDirectory.path]
+        worker.environment = ["ASR_MODEL": models.path]
         worker.standardInput = input
         worker.standardOutput = output
         worker.standardError = FileHandle.nullDevice
@@ -156,10 +157,13 @@ final class LocalSpeechStream: LiveRecognizing, @unchecked Sendable {
 /// Accessed on the inference queue only. The recognizer consumes audio as
 /// soon as it arrives. The saved audio is the fallback after a failure.
 final class StreamingTranscript: @unchecked Sendable {
-    private let recognizer: SegmentRecognizing
+    private var recognizer: SegmentRecognizing
     private let draft: DictationDraft
     private let preview: (String) -> Void
     private var stream: LiveRecognizing?
+    /// The text before the last change of language, and the text since then.
+    private var earlier = ""
+    private let latest = OSAllocatedUnfairLock(initialState: "")
 
     init(draft: DictationDraft, engine: SegmentRecognizing, preview: @escaping (String) -> Void) {
         self.draft = draft
@@ -168,10 +172,22 @@ final class StreamingTranscript: @unchecked Sendable {
     }
 
     func prepare() {
-        stream = try? recognizer.openStream { [preview] text in
+        latest.withLock { $0 = "" }
+        stream = try? recognizer.openStream { [preview, earlier, latest] text in
             guard !text.isEmpty else { return }
-            DispatchQueue.main.async { preview(text) }
+            latest.withLock { $0 = text }
+            DispatchQueue.main.async { preview(Transcript.join(earlier, text)) }
         }
+    }
+
+    /// Keep the text so far and continue with another recognizer.
+    func change(to next: SegmentRecognizing) {
+        let text = stream?.finish(wait: 3, early: true) ?? latest.withLock { $0 }
+        earlier = Transcript.join(earlier, text)
+        stream = nil
+        recognizer = next
+        if !earlier.isEmpty { DispatchQueue.main.async { [preview, earlier] in preview(earlier) } }
+        prepare()
     }
 
     func append(_ data: Data) {
@@ -186,7 +202,13 @@ final class StreamingTranscript: @unchecked Sendable {
         let live = stream?.finish(wait: wait, early: early)
         stream = nil
         if let live {
-            return Transcript(id: draft.id, createdAt: draft.createdAt, text: live, duration: seconds, missing: 0)
+            return Transcript(id: draft.id, createdAt: draft.createdAt, text: Transcript.join(earlier, live),
+                              duration: seconds, missing: 0)
+        }
+        // The saved audio holds both languages. One recognizer cannot read it again.
+        if !earlier.isEmpty {
+            return Transcript(id: draft.id, createdAt: draft.createdAt,
+                              text: Transcript.join(earlier, latest.withLock { $0 }), duration: seconds, missing: 0)
         }
         trace.notice("recognizer=recovering opened=\(opened, privacy: .public)")
         return try? draft.collect(retrying: recognizer)

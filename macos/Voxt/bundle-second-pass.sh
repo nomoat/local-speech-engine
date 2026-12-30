@@ -2,11 +2,12 @@
 # Put the second-pass recognizer into an app bundle: a private Python, MLX and
 # the recognizer code, each program file signed with the app's identity. The
 # model data stays outside the application.
-#   bundle-second-pass.sh <Resources/SecondPass> <signing identity>
+#   bundle-second-pass.sh <Resources/SecondPass> <signing identity> [codesign timestamp option]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 target=$1
 identity=$2
+timestamp=${3:---timestamp=none}
 venv=$PWD/nonstream/.venv
 [[ -x "$venv/bin/python" ]] || { echo 'Run nonstream/setup.sh once before this build.' >&2; exit 1; }
 home=$(dirname "$(dirname "$("$venv/bin/python" -c 'import os, sys; print(os.path.realpath(sys.executable))')")")
@@ -48,8 +49,8 @@ PYTHON
 # The bundle is sealed, so Python must never write byte code into it later.
 "$venv/bin/python" -I -B -m compileall -q -f -s "$target" -p /VoxtLocal --invalidation-mode unchecked-hash "$target/python/lib" "$target/nonstream"
 find "$target" -type f \( -name '*.dylib' -o -name '*.so' \) -print0 |
-    xargs -0 codesign --force --sign "$identity" --timestamp=none 2> /dev/null
-codesign --force --sign "$identity" --timestamp=none --options runtime \
+    xargs -0 codesign --force --sign "$identity" "$timestamp" 2> /dev/null
+codesign --force --sign "$identity" "$timestamp" --options runtime \
     --identifier com.nomoat.VoxtLocal.second-pass "$python" 2> /dev/null
 unsigned=$(find "$target" -type f \( -name '*.so' -o -name '*.dylib' -o -name voxt-second-pass \) -print |
     while IFS= read -r file; do codesign --verify --strict "$file" 2>/dev/null || echo "$file"; done)

@@ -1,0 +1,16 @@
+[package]
+name = "asr-tiny"
+version = "0.1.0"
+edition = "2021"
+description = "Dictation with TinyASR behind the asr-live event stream"
+publish = false
+
+[dependencies]
+tinyasr = { path = "../../third_party/tinyasr" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

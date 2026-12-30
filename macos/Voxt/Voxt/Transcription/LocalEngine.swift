@@ -16,7 +16,7 @@ extension SegmentRecognizing {
     func openStream(text: @escaping (String) -> Void) throws -> LiveRecognizing? { nil }
 }
 
-/// The only recognizer: asr-live. The streaming model reads all the audio
+/// The standard recognizer: asr-live. The streaming model reads all the audio
 /// and writes the text. The voice detector finds where an utterance begins
 /// and ends, and each utterance gets its final text from the second pass.
 /// Speech that the detector does not hear still becomes text. A separate
@@ -36,6 +36,14 @@ struct LocalEngine: SegmentRecognizing {
 
     init(executable: URL) { self.executable = executable }
 
+    /// The streaming model is a separate download.
+    static func installed(in folder: URL = SecondPass.modelDirectory) -> Bool {
+        let cpu = folder.appendingPathComponent("cpu", isDirectory: true)
+        return (0..<5).allSatisfy {
+            FileManager.default.fileExists(atPath: cpu.appendingPathComponent("0_0_0_0_\($0).static").path)
+        }
+    }
+
     func openStream(text: @escaping (String) -> Void) throws -> LiveRecognizing? {
         var arguments = ["--second-pass-timeout", String(Int(Self.polishWait))]
         if let weights {
@@ -49,13 +57,21 @@ struct LocalEngine: SegmentRecognizing {
 
     /// Saved audio after a failure or a crash. The streaming text only.
     func recognize(_ pcm: URL) throws -> String {
+        try SavedAudio.recognize(pcm, with: executable, arguments: ["--text", "--no-second-pass"])
+    }
+}
+
+enum SavedAudio {
+    /// Run a recognizer over one saved file. It prints one line for each utterance.
+    static func recognize(_ pcm: URL, with executable: URL, arguments: [String],
+                          models: URL = SecondPass.modelDirectory) throws -> String {
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw DictationError.missingEngine
         }
         let process = Process()
         process.executableURL = executable
-        process.arguments = ["--text", "--no-second-pass", pcm.path]
-        process.environment = ["ASR_MODEL": SecondPass.modelDirectory.path]
+        process.arguments = arguments + [pcm.path]
+        process.environment = ["ASR_MODEL": models.path]
         let output = Pipe()
         process.standardOutput = output
         process.standardInput = FileHandle.nullDevice
@@ -73,7 +89,6 @@ struct LocalEngine: SegmentRecognizing {
               let result = String(data: bytes, encoding: .utf8) else {
             throw DictationError.recognitionFailed
         }
-        // One line for each utterance.
         return result.split(whereSeparator: \.isNewline).reduce("") {
             Transcript.join($0, $1.trimmingCharacters(in: .whitespaces))
         }

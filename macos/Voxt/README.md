@@ -1,22 +1,25 @@
 # Voxt Local
 
-Dictate Mandarin into a text field on an Apple silicon Mac running macOS 26 or later. A menu bar app shows the transcript while you speak. Pauses separate sentences and keep the microphone open until you finish.
+Dictate Chinese or English into a text field on an Apple silicon Mac running macOS 14 or later. A menu bar app shows the transcript while you speak. Pauses separate sentences and keep the microphone open until you finish.
 
 ## Install or update
 
-1. Install the Hugging Face CLI. The installer uses it to download the [model files](https://huggingface.co/sonicgg/local-speech-engine) without a Hugging Face account.
-2. Download the installer from [GitHub Releases](https://github.com/nomoat/local-speech-engine/releases). The commands below use the GitHub CLI. Inspect the script before running it.
-3. Open **Voxt Local** in your user Applications folder. Allow recording when prompted.
+1. Download **Voxt-Local.dmg** from [the latest release](https://github.com/nomoat/local-speech-engine/releases/latest).
+2. Open it and drag **Voxt Local** to **Applications**. To update, quit the app first and replace it.
+3. Open **Voxt Local**. Choose your language, allow recording and enable Accessibility.
+
+The app is signed with a Developer ID and notarized by Apple. It contains the [TinyASR](#speech-model) models, so it works without another download or a network connection. A change in signing identity from an older version can require fresh permission in System Settings.
+
+### Add the Doubao model
+
+This model recognizes Mandarin with regional accents better. It is a separate download of about 1.5 GB: 322 MiB for live text and 1.14 GB for the optional second pass, which needs macOS 26.2 or later. In **Settings → General → Speech Model**, click **Copy Command**, run the command in Terminal, and reopen the app. It downloads the public [model files](https://huggingface.co/sonicgg/local-speech-engine), verifies them and stores them in Application Support. No account is required. Run it again after a failed download.
+
+With the GitHub CLI, one script installs the app in `~/Applications` together with this model:
 
 ~~~sh
-uv tool install huggingface_hub
 gh release download --repo nomoat/local-speech-engine --pattern install-voxt.sh --output install-voxt.sh
 bash install-voxt.sh
 ~~~
-
-The installer verifies the archive checksum and code signature. It puts the app in `~/Applications/Voxt Local.app` and downloads the model files separately to Application Support. Streaming needs about 322 MiB. The optional second pass needs another 1.14 GB. Setup reuses matching files. A failed optional download leaves live dictation available. Run the installer again to complete the download.
-
-The installer prepares the new files before asking the active app to quit. If a dictation is still running after two minutes, it stops the update. Finish dictating and run the installer again. A change in signing identity can require fresh permission in System Settings. The release is ad hoc signed and has no Apple notarization. Review [building from source](#build-from-source) if your Mac requires a different signing identity.
 
 ## Dictate
 
@@ -40,6 +43,18 @@ The overlay does not take focus. It grows to about twelve lines and then scrolls
 - Web and Electron editors, terminals and paste-only fields receive the finished text through the local clipboard. This replaces the previous clipboard contents. The app never sends Return to submit the text.
 - If an app reports no focused control, Voxt can send a paste to the app where dictation started. If a control is visible but cannot accept text, Voxt copies the result for manual paste. If the app changes or the field is recognized as a password field, automatic insertion stops. Check the target before dictating sensitive text.
 - To recover a transcript, open **History**. Click an entry to copy it or open its details to read a longer passage.
+
+## Speech model
+
+Choose the recognizer in **Settings → General → Speech Model** or in the menu bar under **Speech Model**. During a dictation, click **中 / EN** beside the overlay: the text so far stays and the rest continues in the other language. Voxt never guesses the language and remembers the last choice.
+
+| Model | Use |
+| --- | --- |
+| Doubao (Mandarin) | A [separate download](#add-the-doubao-model). Live text, then the second pass. |
+| TinyASR Chinese | [TinyASR](https://github.com/dkaraush/tinyasr) from Telegram, for simplified Chinese. |
+| TinyASR English | The same engine for English. It does not write Chinese. |
+
+TinyASR recognizes one language at a time. It writes live text, detects speech with Silero VAD, and reads each sentence again before the text is final. The second-pass switch has no effect on it. It uses the entries under **Vocabulary** as hints. The app runs it in a separate process, `asr-tiny`, under the same network restriction. The app contains its three files, about 90 MB. The code in `third_party/tinyasr` and the models have the Apache 2.0 license.
 
 ## Second pass
 
@@ -78,14 +93,15 @@ The installer needs a network connection for downloads. During dictation the app
 | The shortcut stays disconnected | Reconnect it in **General**. If the signature changed, remove the old Accessibility entry and add the installed app again. |
 | The waveform never appears | Check the selected input device and microphone permission. Try the built-in microphone. |
 | Text appears in the overlay only | Wait for the final paste, or focus the target field and press **⌘V**. History also holds the transcript. |
-| Model setup stops | Check your connection and confirm the `hf` command is installed. Move aside any file that fails the integrity check and retry. |
+| Model setup stops | Check your connection. Move aside any file that fails the integrity check and retry. |
 
 ## Build from source
 
-Use an Apple silicon Mac with macOS 26 or later, full Xcode, Python 3, and uv. From the project root, prepare the files for local installation and the Python environment for packaging.
+Use an Apple silicon Mac with full Xcode 26 or later, Python 3, uv, and Rust. From the project root, prepare the files for local installation and the Python environment for packaging.
 
 ~~~sh
 tools/bootstrap_assets.sh
+tools/bootstrap_assets.sh --tinyasr
 nonstream/setup.sh --download
 macos/Voxt/build.sh
 macos/Voxt/install.sh
@@ -93,6 +109,6 @@ macos/Voxt/install.sh
 
 The build creates `build.voxt/Voxt Local.app`. The build script signs the app, both recognizers and the bundled libraries. Set `VOXT_SIGNING_IDENTITY` if multiple development certificates are installed. Use `-` for ad hoc signing. A source install checks the old signature before replacing an app. Change identity deliberately with `macos/Voxt/install.sh --change-signing-identity`.
 
-For a release, update the version and build number, build the app, commit, and push the source. Run `macos/Voxt/release.sh` to create the archive and its SHA-256 file. Add `--publish` to publish the package, checksum and installer to this repository. [The separate test script](test.sh) covers dictation, input, recovery and network restrictions.
+For a release, update the version and build number, build the app, commit, and push the source. Run `macos/Voxt/release.sh` to create the archive and its SHA-256 file. When a Developer ID certificate signed the build, the script also notarizes it and creates the disk image. Add `--publish` to publish the files to this repository. [The separate test script](test.sh) covers dictation, input, recovery and network restrictions.
 
 The macOS interface includes components from [Voxt](https://github.com/hehehai/VoxtMini) under the [MIT license](LICENSE). The license accompanies the app. Model files have separate access terms.

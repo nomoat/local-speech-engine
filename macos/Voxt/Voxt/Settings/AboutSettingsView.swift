@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct AboutSettingsView: View {
+    private let model = SpeechModel.selected
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 14) {
@@ -13,11 +15,14 @@ struct AboutSettingsView: View {
             }
             GroupBox {
                 VStack(alignment: .leading, spacing: 12) {
-                    Label("On-device Mandarin dictation", systemImage: "waveform")
+                    Label("On-device dictation", systemImage: "waveform")
                         .font(.headline)
                     Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 10) {
-                        GridRow { Text("Engine").foregroundStyle(.secondary); Text("C++ / Accelerate") }
-                        GridRow { Text("Model").foregroundStyle(.secondary); Text("5 CPU shards · 320 MiB") }
+                        GridRow { Text("Model").foregroundStyle(.secondary); Text(model.title) }
+                        GridRow {
+                            Text("Engine").foregroundStyle(.secondary)
+                            Text(model == .standard ? "C++ / Accelerate · 320 MiB" : "TinyASR / Rust · under 50 MiB")
+                        }
                         GridRow { Text("Device").foregroundStyle(.secondary); Text("Local CPU") }
                         GridRow { Text("Network").foregroundStyle(.secondary); Text("Disabled") }
                     }
@@ -30,7 +35,7 @@ struct AboutSettingsView: View {
                 }
                 .padding(8)
             }
-            Text("Voxt © 2026 Fayaz Ahmed. See Resources/Voxt-LICENSE.txt in the app for the full license.")
+            Text("Voxt © 2026 Fayaz Ahmed. See Resources/Voxt-LICENSE.txt in the app for the full license. TinyASR is licensed under Apache 2.0. See Resources/TinyASR-LICENSE.txt.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Run the copy inside the signed application. An optional source checkout
-# supplies model data for an offline install.
+# supplies model data for an offline install. The application already contains
+# the TinyASR models.
 set -euo pipefail
 umask 077
 here=$(cd "$(dirname "$0")" && pwd)

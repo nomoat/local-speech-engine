@@ -1,6 +1,7 @@
 """Install verified model data from Hugging Face or an existing local copy."""
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -29,6 +30,29 @@ def verify(path, entry):
         raise ValueError(f"Size or SHA-256 mismatch: {path}. Move the invalid file aside and retry.")
 
 
+def unpack(staged, entry):
+    """Replace a verified gzip file from the Hub with its contents."""
+    if sha256(staged) != entry["gzip_sha256"]:
+        raise ValueError(f"SHA-256 mismatch: {entry['hub_path']}. Retry the download.")
+    plain = staged.with_name(staged.name + ".plain")
+    with gzip.open(staged, "rb") as packed, plain.open("wb") as out:
+        shutil.copyfileobj(packed, out)
+    plain.replace(staged)
+
+
+def fetch(hub, names, folder):
+    """Download public files with the Hugging Face CLI, or with curl on a Mac without it."""
+    if shutil.which("hf"):
+        subprocess.run(["hf", "download", hub["repo_id"], *names, "--revision",
+                        hub["revision"], "--local-dir", str(folder)], check=True)
+        return
+    for number, name in enumerate(names, 1):
+        print(f"Downloading {number} of {len(names)}: {name}", flush=True)
+        subprocess.run(["curl", "--fail", "--location", "--retry", "3", "--progress-bar", "--create-dirs",
+                        "--output", str(folder / name),
+                        f"https://huggingface.co/{hub['repo_id']}/resolve/{hub['revision']}/{name}"], check=True)
+
+
 def install(hub, entries, offline, *, destination=None, source=None, checkout=None):
     if not entries:
         raise ValueError("No matching model files in manifest.json.")
@@ -36,7 +60,7 @@ def install(hub, entries, offline, *, destination=None, source=None, checkout=No
     root.mkdir(parents=True, exist_ok=True)
     missing = []
     for entry in entries:
-        target = root / entry["hub_path" if destination else "path"]
+        target = root / (entry.get("app_path", entry["hub_path"]) if destination else entry["path"])
         if target.exists() or target.is_symlink():
             verify(target, entry)
         else:
@@ -74,11 +98,10 @@ def install(hub, entries, offline, *, destination=None, source=None, checkout=No
                     ["/bin/cp", "-c", local, staged], stderr=subprocess.DEVNULL):
                 shutil.copyfile(local, staged)
         if download:
-            if not shutil.which("hf"):
-                raise ValueError("Install the Hugging Face CLI with 'uv tool install huggingface_hub'.")
-            subprocess.run(["hf", "download", hub["repo_id"], *download, "--revision",
-                            hub["revision"], "--local-dir", str(scratch)], check=True)
+            fetch(hub, download, scratch)
         for _, entry in missing:
+            if "gzip_sha256" in entry and not checkout:
+                unpack(scratch / entry["hub_path"], entry)
             verify(scratch / entry["hub_path"], entry)
         for target, entry in missing:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -134,7 +157,8 @@ def main():
     selection.add_argument("--portable", action="store_true", help="MLX and ONNX Runtime on CPU")
     selection.add_argument("--second-pass", action="store_true", help="Metal model, tokenizer and calibration")
     selection.add_argument("--context", action="store_true", help="Entity models and lexicon")
-    selection.add_argument("--all", action="store_true", help="Install every model format")
+    selection.add_argument("--tinyasr", action="store_true", help="TinyASR models for Chinese and English")
+    selection.add_argument("--all", action="store_true", help="Install every format of the main model")
     local = parser.add_mutually_exclusive_group()
     local.add_argument("--from-dir", type=Path, help="Read an existing Hugging Face directory without networking")
     local.add_argument("--from-checkout", type=Path, help=argparse.SUPPRESS)
@@ -142,7 +166,12 @@ def main():
     parser.add_argument("--offline", action="store_true", help="Never download missing files")
     args = parser.parse_args()
     manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    model = manifest["model"]
+    model = manifest["tinyasr" if args.tinyasr else "model"]
+    if args.tinyasr:
+        install(model["huggingface"], model["files"], args.offline, destination=args.app_support,
+                source=args.from_dir, checkout=args.from_checkout)
+        print(f"Verified {len(model['files'])} TinyASR files.")
+        return
     files = [entry for entry in manifest["files"] if "hub_path" in entry]
     if args.portable:
         groups = ("weights/", "network.onnx")

@@ -1,23 +1,15 @@
 # Local Speech Engine
 
-Transcribe Mandarin on an Apple silicon Mac. Dictate into a text field with **Voxt Local**, feed a live PCM stream to the command line, or process a recording offline. The recognizers run on the device.
+Transcribe speech on an Apple silicon Mac. Dictate into a text field with **Voxt Local**, feed a live PCM stream to the command line, or process a recording offline. The recognizers run on the device.
 
 [Mac app](macos/Voxt/) · [Command line](solution/) · [Live audio](live/) · [iOS library](apple/VoiceLocalASR/) · [Model files](https://huggingface.co/sonicgg/local-speech-engine)
 
 ## Dictate on a Mac
 
-Download the installer from [Releases](https://github.com/nomoat/local-speech-engine/releases) or use the GitHub CLI below. The installer downloads the [model files](https://huggingface.co/sonicgg/local-speech-engine) separately. No Hugging Face account is required.
-
-```sh
-uv tool install huggingface_hub
-gh release download --repo nomoat/local-speech-engine --pattern install-voxt.sh --output install-voxt.sh
-bash install-voxt.sh
-```
-
-Open **Voxt Local** from your Applications folder. Allow microphone access. Enable Accessibility for a single-key shortcut and automatic text insertion.
+Download [Voxt-Local.dmg](https://github.com/nomoat/local-speech-engine/releases/latest/download/Voxt-Local.dmg), drag **Voxt Local** to Applications and open it. It needs Apple silicon and macOS 14 or later. The app recognizes Chinese and English offline with Telegram's [TinyASR](https://github.com/dkaraush/tinyasr). The Doubao model for Mandarin is an [optional download](macos/Voxt/README.md#add-the-doubao-model). Allow microphone access. Enable Accessibility for a single-key shortcut and automatic text insertion.
 
 1. Focus a text field and tap **Fn**. Choose **Right ⌘** in Settings → Shortcut if you prefer.
-2. Speak at your own pace. Live text appears in the field or the overlay. After each pause, the second pass adds punctuation and checks preferred spellings.
+2. Speak at your own pace. Live text appears in the field or the overlay. Click **中 / EN** beside the overlay to change the language. After each pause, Voxt reads the sentence again and corrects it.
 3. Tap the shortcut again or press **Return** to finish. **Esc** cancels insertion. Open **History** to recover the transcript.
 
 The [Mac guide](macos/Voxt/README.md) covers permissions, local storage, recovery, and building from source.
@@ -84,4 +76,4 @@ The [voice detector](vad/) decides when speech starts and ends. The [streaming e
 
 The [sample report](evaluation_report.json) records three matching transcripts. In an [80-clip synthetic comparison](synthetic_report.json), character error rate was 3.71% against the spoken scripts. The recordings came from speech synthesis. These numbers do not estimate accuracy for microphones, accents, distant speakers, or noisy rooms.
 
-The Mac app includes [Voxt components under the MIT license](macos/Voxt/LICENSE). That license covers those components only.
+The Mac app includes [Voxt components under the MIT license](macos/Voxt/LICENSE). That license covers those components only. [TinyASR](third_party/tinyasr/LICENSE) and its models are under Apache 2.0, and [Silero VAD](third_party/SileroVAD-LICENSE.txt) is under MIT.

@@ -43,6 +43,8 @@ enum SecondPass {
     }
 
     static func installed(at folder: URL = weights) -> Bool {
+        // The bundled MLX library needs this system.
+        guard #available(macOS 26.2, *) else { return false }
         let files = FileManager.default
         guard files.fileExists(atPath: folder.appendingPathComponent("tokenizer.json").path),
               files.fileExists(atPath: folder.appendingPathComponent("prompt.json").path) else { return false }

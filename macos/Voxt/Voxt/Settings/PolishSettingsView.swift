@@ -3,16 +3,23 @@ import SwiftUI
 struct PolishSettingsView: View {
     @AppStorage(AppPreferenceKey.secondPass) private var enabled = true
     @AppStorage(AppPreferenceKey.hotwords) private var hotwords = ""
+    @AppStorage(AppPreferenceKey.speechModel) private var speechModel = SpeechModel.selected.rawValue
     @State private var installed = SecondPass.installed()
 
     var body: some View {
         let vocabulary = Hotwords.summary(hotwords)
+        // TinyASR reviews its own sentences and takes the vocabulary directly.
+        let standard = speechModel == SpeechModel.standard.rawValue
         VStack(alignment: .leading, spacing: 16) {
             GroupBox {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Sentence Review").font(.headline)
                     Toggle("Run a Second Pass After Each Sentence", isOn: $enabled)
-                        .disabled(!installed)
+                        .disabled(!installed || !standard)
+                    if !standard {
+                        Text("TinyASR reviews each sentence itself. This switch applies to the Doubao model only.")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
                     Text("After a two-second pause or when you stop, Voxt transcribes the last sentence again on this Mac. It adds punctuation, formats numbers, and corrects similar-sounding words. This usually takes less than a second.")
                         .font(.caption).foregroundStyle(.secondary)
                     HStack {
@@ -42,7 +49,7 @@ struct PolishSettingsView: View {
                         .padding(6)
                         .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.12)))
-                        .disabled(!installed || !enabled)
+                        .disabled(standard && (!installed || !enabled))
                     HStack {
                         Text("Enter names, places, or terms separated by commas or line breaks.")
                         Spacer()

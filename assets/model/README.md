@@ -8,6 +8,7 @@ The [model files](https://huggingface.co/sonicgg/local-speech-engine/tree/main) 
 | `tools/bootstrap_assets.sh --second-pass` | 16 Metal shards, tokenizer, prompt tokens and calibration |
 | `tools/bootstrap_assets.sh --context` | Six entity models and a lexicon |
 | `tools/bootstrap_assets.sh --portable` | ONNX graph and portable FP32 weights |
+| `tools/bootstrap_assets.sh --tinyasr` | [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) for Chinese and English with its voice detector, about 90 MB. Not part of `--all`. |
 | `tools/bootstrap_assets.sh --all` | All 38 model files |
 
 Append `--offline` to require files that are already installed. To use a complete local [Hugging Face checkout](https://huggingface.co/sonicgg/local-speech-engine/tree/main), add `--from-dir ../HuggingFace`. This also works without a network connection.

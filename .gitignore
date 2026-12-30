@@ -12,6 +12,7 @@ node_modules/
 
 # Built by live/build.sh
 /live/asr-live
+/live/tiny/target/
 /solution/asr-engine
 
 # Local model assets. Keep weight files out of Git.

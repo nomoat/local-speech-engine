@@ -111,6 +111,11 @@ final class RecordingStream: @unchecked Sendable {
         return { [weak self] buffer in self?.accept(buffer, token: token) }
     }
 
+    /// The samples that arrive during the change wait in the queue.
+    func change(to engine: SegmentRecognizing) {
+        inference.async { [session] in session.change(to: engine) }
+    }
+
     func detachReceiver() {
         lock.withLock { generation += 1 }
     }
@@ -249,6 +254,8 @@ final class LocalTranscriber {
         RunLoop.main.add(timer, forMode: .common)
         connect()
     }
+
+    func change(to recognizer: SegmentRecognizing) { stream?.change(to: recognizer) }
 
     private func connect() {
         guard let stream else { return }

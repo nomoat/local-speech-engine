@@ -31,6 +31,8 @@ enum AppPreferenceKey {
     static let autoCopyWhenNoFocusedInput = "autoCopyWhenNoFocusedInput"
     static let secondPass = "secondPass"
     static let hotwords = "hotwords"
+    static let speechModel = "speechModel"
+    static let chineseModel = "chineseModel"
     static let launchAtLogin = "launchAtLogin"
     static let showInDock = "showInDock"
 }
@@ -79,6 +81,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     let hotkeyManager = HotkeyManager()
     private let overlayWindow = RecordingOverlayWindow()
+    private let languagePanel = LanguagePanel()
     private let overlayState = OverlayState()
     private var statusItem: NSStatusItem?
 
@@ -143,12 +146,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         recoverDrafts()
         let firstLaunch = !UserDefaults.standard.bool(forKey: "shownFirstSetup")
-        if firstLaunch || CommandLine.arguments.contains("--setup") {
-            UserDefaults.standard.set(true, forKey: "shownFirstSetup")
-            if !hotkeyManager.registered || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
-                DispatchQueue.main.async { [weak self] in self?.presentSettings(activate: false) }
+        let setup = firstLaunch || CommandLine.arguments.contains("--setup")
+        if setup { UserDefaults.standard.set(true, forKey: "shownFirstSetup") }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if SpeechModel.needsChoice { self.askLanguage() }
+            if setup, !self.hotkeyManager.registered || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
+                self.presentSettings(activate: false)
             }
         }
+    }
+
+    private func askLanguage() {
+        let alert = NSAlert()
+        alert.messageText = "你说哪种语言？ / Which language do you speak?"
+        alert.informativeText = "录音时可以随时点 中 / EN 切换。\nClick 中 / EN during a dictation to change it."
+        alert.addButton(withTitle: "中文")
+        alert.addButton(withTitle: "English")
+        NSApp.activate(ignoringOtherApps: true)
+        SpeechModel.model(english: alert.runModal() == .alertSecondButtonReturn).choose()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -213,6 +229,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add("Retry Recording Recovery", #selector(recoverDrafts))
         }
         menu.addItem(.separator())
+        let models = NSMenu()
+        models.autoenablesItems = false
+        let selected = SpeechModel.selected
+        for model in SpeechModel.allCases {
+            let item = NSMenuItem(title: model.title, action: #selector(chooseModel), keyEquivalent: "")
+            item.target = self
+            item.representedObject = model.rawValue
+            item.state = model == selected ? .on : .off
+            item.isEnabled = model.installed
+            models.addItem(item)
+        }
+        let choice = NSMenuItem(title: "Speech Model", action: nil, keyEquivalent: "")
+        choice.submenu = models
+        menu.addItem(choice)
         if !hotkeyManager.registered { add("Change Shortcut…", #selector(openHotkey)) }
         add("Settings…", #selector(openSettings), ",")
         add("Quit Voxt Local", #selector(quit), "q")
@@ -262,13 +292,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func begin() {
         do {
             let draft = try DictationDraft.start()
-            let settings = UserDefaults.standard
-            var engine = LocalEngine()
-            if settings.bool(forKey: AppPreferenceKey.secondPass), SecondPass.installed() {
-                engine.weights = SecondPass.weights
-                engine.hotwords = Hotwords.parse(settings.string(forKey: AppPreferenceKey.hotwords) ?? "")
-            }
-            let recorder = LocalTranscriber(draft: draft, recognizer: engine)
+            let model = SpeechModel.selected
+            timing.notice("model=\(model.rawValue, privacy: .public)")
+            let recorder = LocalTranscriber(draft: draft, recognizer: model.recognizer())
             transcriber = recorder
             phase = .recording
             let preferred = UserDefaults.standard.string(forKey: AppPreferenceKey.selectedInputDeviceUID) ?? ""
@@ -314,6 +340,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // Audio capture and model loading are already in flight before
             // drawing the panel or messaging a potentially slow editor.
             showOverlay()
+            showLanguage()
             statusItem?.button?.contentTintColor = .systemRed
             destination?.prepare(inline: UserDefaults.standard.bool(forKey: AppPreferenceKey.inlineDictation))
         } catch {
@@ -342,6 +369,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard phase == .recording, let recorder = transcriber else { return }
         let stoppedAt = ProcessInfo.processInfo.systemUptime
         phase = .finishing
+        languagePanel.hide()
         overlayState.isRecording = false
         overlayState.message = ""
         overlayState.isProcessing = true
@@ -421,7 +449,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for draft in drafts {
                 do {
                     let result = try await Task.detached(priority: .utility) {
-                        try draft.collect(retrying: LocalEngine())
+                        try draft.collect(retrying: SpeechModel.selected.recognizer())
                     }.value
                     try historyStore.commit(result, draft: draft, interrupted: true)
                     if result.missing > 0 { pending += 1 }
@@ -438,9 +466,27 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private var overlayPosition: OverlayPosition {
+        OverlayPosition(rawValue: UserDefaults.standard.string(forKey: AppPreferenceKey.overlayPosition) ?? "") ?? .bottom
+    }
+
     private func showOverlay() {
-        let raw = UserDefaults.standard.string(forKey: AppPreferenceKey.overlayPosition) ?? ""
-        overlayWindow.show(state: overlayState, position: OverlayPosition(rawValue: raw) ?? .bottom)
+        overlayWindow.show(state: overlayState, position: overlayPosition)
+    }
+
+    private func showLanguage() {
+        languagePanel.show(english: SpeechModel.selected.english, position: overlayPosition) { [weak self] english in
+            self?.use(SpeechModel.model(english: english))
+        }
+    }
+
+    /// Keep the choice. A running dictation keeps its text and continues with the new model.
+    private func use(_ model: SpeechModel) {
+        let previous = SpeechModel.selected
+        model.choose()
+        guard phase == .recording, model != previous else { return }
+        transcriber?.change(to: model.recognizer())
+        showLanguage()
     }
 
     private func notice(_ message: String, success: Bool = false) {
@@ -459,6 +505,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let text = historyStore.entries.first?.text, TextDelivery.copy(text), phase == .idle {
             notice("Last transcript copied", success: true)
         }
+    }
+
+    @objc private func chooseModel(_ item: NSMenuItem) {
+        if let model = (item.representedObject as? String).flatMap(SpeechModel.init) { use(model) }
     }
 
     @objc private func quit() { NSApp.terminate(nil) }

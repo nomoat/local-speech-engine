@@ -1,5 +1,5 @@
 #!/bin/bash
-# Install Voxt Local with the GitHub and Hugging Face CLIs.
+# Install Voxt Local and the separate model files with the GitHub CLI.
 # The model files are public. No administrator password is required.
 #   gh release download --repo nomoat/local-speech-engine --pattern install-voxt.sh --output - | bash
 # A release tag as the first argument selects that version.
@@ -11,7 +11,7 @@ destination="$HOME/Applications/Voxt Local.app"
 # then stop the old version. Never stop it while it holds unsaved speech.
 quit_idle() {
     local waited=0 pid
-    while pgrep -x asr-live > /dev/null || pgrep -x asr-engine > /dev/null; do
+    while pgrep -x asr-live > /dev/null || pgrep -x asr-tiny > /dev/null || pgrep -x asr-engine > /dev/null; do
         if (( waited++ >= 120 )); then
             echo 'A dictation is in progress. Finish it, then run this command again.' >&2
             exit 1

@@ -10,6 +10,7 @@ struct GeneralSettingsView: View {
     @EnvironmentObject private var manager: HotkeyManager
     @State private var secureInput = IsSecureEventInputEnabled()
     private let statusRefresh = Timer.publish(every: 2, tolerance: 0.5, on: .main, in: .common).autoconnect()
+    @AppStorage(AppPreferenceKey.speechModel) private var speechModel = SpeechModel.selected.rawValue
     @AppStorage(AppPreferenceKey.selectedInputDeviceUID) private var selectedInputDeviceUID = ""
     @AppStorage(AppPreferenceKey.interactionSoundsEnabled) private var interactionSoundsEnabled = false
     @AppStorage(AppPreferenceKey.overlayPosition) private var overlayPositionRaw = OverlayPosition.bottom.rawValue
@@ -92,6 +93,42 @@ struct GeneralSettingsView: View {
                         Text("Start dictation with your shortcut or the menu bar. Voxt records only during dictation.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+            }
+            GroupBox {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Speech Model").font(.headline)
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Model").foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("Model", selection: $speechModel) {
+                            ForEach(SpeechModel.allCases) { model in
+                                Text(model.installed ? model.title : "\(model.title) (not installed)")
+                                    .tag(model.rawValue)
+                                    .selectionDisabled(!model.installed)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 260)
+                        .onChange(of: speechModel) { SpeechModel(rawValue: speechModel)?.choose() }
+                    }
+                    if !SpeechModel.standard.installed {
+                        HStack {
+                            Text("The Doubao model is a separate download of about 1.5 GB. Run its install command in Terminal, then reopen Voxt Local.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Copy Command") {
+                                let script = Bundle.main.bundlePath + "/Contents/Resources/SecondPass/install-models.sh"
+                                _ = TextDelivery.copy("\"\(script)\"")
+                            }
+                        }
+                    }
+                    Text((SpeechModel(rawValue: speechModel) ?? .standard).summary)
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("All models run on this Mac. During a dictation, click 中 / EN to change the language.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
