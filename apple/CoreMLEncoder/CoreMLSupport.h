@@ -64,17 +64,29 @@ public:
     Buffer(const Buffer&) = delete;
     Buffer& operator=(const Buffer&) = delete;
 
-    // The engine keeps one row for each time step.
+    // The engine keeps one row for each time step. Throws, and leaves zeros, if
+    // a value is infinite, not a number, or too large for Float16. A model can
+    // turn such a value into an output that looks valid, so it never gets one.
     void write(const asr::Matrix& x) {
         check(x);
         const Lock lock(pixels, 0);
+        // All five exponent bits of a Float16 are set for infinity and for "not a
+        // number". The conversion gives infinity for a value that does not fit.
+        const auto exponent = vdup_n_u16(0x7C00);
+        auto bad = vdup_n_u16(0);
         for (int c = 0; c < channels; c += 4) {
             const float32x4_t row[4] = {vld1q_f32(x[0] + c), vld1q_f32(x[1] + c), vld1q_f32(x[2] + c), vld1q_f32(x[3] + c)};
             float32x4_t column[4];
             transpose(row, column);
-            for (int i = 0; i < 4; ++i)
-                vst1_u8(lock.base + size_t(c + i) * lock.stride, vreinterpret_u8_f16(vcvt_f16_f32(column[i])));
+            for (int i = 0; i < 4; ++i) {
+                const auto half = vreinterpret_u16_f16(vcvt_f16_f32(column[i]));
+                bad = vorr_u16(bad, vceq_u16(vand_u16(half, exponent), exponent));
+                vst1_u8(lock.base + size_t(c + i) * lock.stride, vreinterpret_u8_u16(half));
+            }
         }
+        if (vget_lane_u64(vreinterpret_u64_u16(bad), 0) == 0) return;
+        for (int c = 0; c < channels; ++c) vst1_u8(lock.base + size_t(c) * lock.stride, vdup_n_u8(0));
+        throw BadEncoderInput("an input of Core ML is not finite, or too large for Float16");
     }
     // Calls body(first byte, bytes in a row) while the memory is locked.
     template <typename Body> void edit(Body body) {
