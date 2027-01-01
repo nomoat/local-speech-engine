@@ -112,6 +112,10 @@ final class TextDelivery {
         pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
     }
 
+    /// The user left the application, or the session stopped. Type nothing
+    /// more. `deliver` then leaves the text on the clipboard.
+    func leave() { moved = true }
+
     /// Cross-process Accessibility queries can be slow. Start the microphone
     /// first, then check that the same application still owns the focus.
     func prepare(inline: Bool) {
@@ -178,12 +182,20 @@ final class TextDelivery {
         return pasteboard.writeObjects([item])
     }
 
+    /// Text that did not certainly reach the field goes to the clipboard, so
+    /// one ⌘V is always enough.
     func deliver(_ text: String, copyIfNeeded: Bool) -> String {
-        let saved = "Saved in History"
+        func keep(_ reason: String, focus: String = "unknown",
+                  _ message: String = "Copied. Press ⌘V to paste.") -> String {
+            let copied = copyIfNeeded && Self.copy(text)
+            Self.log.notice("delivery=\(copied ? "copy" : "history", privacy: .public) focus=\(focus, privacy: .public) reason=\(reason, privacy: .public)")
+            return copied ? message : "Saved in History"
+        }
         if let typed = insertion?.sent, !typed.isEmpty, !text.utf8.starts(with: typed.utf8) {
             // The second pass changed text that is already in the field.
             if !revise(text) {
-                return moved ? "Insertion stopped. See History." : "Live text inserted. See History for edits."
+                return moved ? keep("moved", "Typing stopped. Full text copied.")
+                    : keep("unrevised", "Live text inserted. Final text copied.")
             }
         } else if insertion != nil {
             // A short utterance may have produced its first text during the
@@ -191,18 +203,17 @@ final class TextDelivery {
             update(text)
         }
         if let insertion {
-            return insertion.sent == text ? "Inserted" : "Insertion stopped. See History."
+            if insertion.sent == text {
+                Self.log.notice("delivery=inline")
+                return "Inserted"
+            }
+            return insertion.sent.isEmpty ? keep("moved") : keep("moved", "Typing stopped. Full text copied.")
         }
-        guard !moved else { return saved }
-        func manual() -> String {
-            if copyIfNeeded && Self.copy(text) { return "Copied. Press ⌘V to paste." }
-            return saved
-        }
-        guard let pid, pid != getpid(),
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return saved }
+        guard !moved, let pid, pid != getpid(),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return keep("left") }
         // Nothing was typed yet. The text goes to the input that has the
         // focus now, in the application where the dictation started.
-        guard AXIsProcessTrusted() else { return manual() }
+        guard AXIsProcessTrusted() else { return keep("permission") }
         // Target the original process. Never read the old clipboard or
         // synthesize a Return key.
         func paste() -> String {
@@ -210,7 +221,7 @@ final class TextDelivery {
                   let down = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true),
                   let up = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false),
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-                  Self.copy(text) else { return saved }
+                  Self.copy(text) else { return keep("paste") }
             down.flags = .maskCommand
             up.flags = .maskCommand
             down.postToPid(pid)
@@ -226,8 +237,7 @@ final class TextDelivery {
         }
         let role = Self.attribute(field, kAXRoleAttribute) as? String ?? "none"
         guard valid(field) else {
-            Self.log.notice("delivery=history focus=\(role, privacy: .public) reason=invalid")
-            return saved
+            return keep("invalid", focus: role)
         }
         if [kAXWindowRole, kAXApplicationRole, kAXUnknownRole].contains(role) {
             // The application names only itself or its window: the same case.
@@ -240,15 +250,14 @@ final class TextDelivery {
                 Self.log.notice("delivery=write focus=\(role, privacy: .public)")
                 return "Inserted"
             case .unknown:
-                Self.log.notice("delivery=history focus=\(role, privacy: .public) reason=unconfirmed")
-                return saved // Never retry a possibly completed insertion.
+                // Never retry a possibly completed insertion.
+                return keep("unconfirmed", focus: role, "May be inserted. Full text copied.")
             case .ignored: break
             }
         }
         guard Self.acceptsPaste(field) else {
             // The focus is on something that is known not to take text.
-            Self.log.notice("delivery=copy focus=\(role, privacy: .public)")
-            return manual()
+            return keep("readonly", focus: role)
         }
         Self.log.notice("delivery=paste focus=\(role, privacy: .public)")
         return paste()

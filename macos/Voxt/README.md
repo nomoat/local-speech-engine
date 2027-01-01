@@ -39,9 +39,9 @@ The overlay does not take focus. It grows to about twelve lines and then scrolls
 
 ## Where text goes
 
-- When the field supports live insertion, the app checks focus and the caret before each write. If either moves unexpectedly, it stops writing and keeps the full transcript in History.
+- When the field supports live insertion, the app checks focus and the caret before each write. If either moves unexpectedly, it stops writing and copies the full transcript for a manual paste.
 - Web and Electron editors, terminals and paste-only fields receive the finished text through the local clipboard. This replaces the previous clipboard contents. The app never sends Return to submit the text.
-- If an app reports no focused control, Voxt can send a paste to the app where dictation started. If a control is visible but cannot accept text, Voxt copies the result for manual paste. If the app changes or the field is recognized as a password field, automatic insertion stops. Check the target before dictating sensitive text.
+- If an app reports no focused control, Voxt can send a paste to the app where dictation started. If a control is visible but cannot accept text, Voxt copies the result for manual paste. If the app changes or the field is recognized as a password field, automatic insertion stops and the finished text goes to the clipboard. To keep such text in History only, turn off **Copy locally if text insertion fails**. Check the target before dictating sensitive text.
 - To recover a transcript, open **History**. Click an entry to copy it or open its details to read a longer passage.
 
 ## Speech model
@@ -68,7 +68,7 @@ The [live driver](../../live/) runs once per dictation. It receives audio throug
 
 The app saves audio locally in pieces of up to 20 seconds. Draft storage grows by about 110 MiB per hour. After it saves the complete history entry, the app removes the corresponding draft. If the recognizer fails, the app continues saving audio and can replay the draft through the streaming engine. Recovery can omit second-pass corrections.
 
-After audio starts, a gap of about a second triggers a reconnect, up to three attempts. Silence still delivers samples. Audio lost during a hardware disconnect cannot be recovered. Sleep, a locked screen or failed reconnection stops the session. After an unexpected exit, Voxt tries to recover saved audio at the next launch. Choose **Retry Recording Recovery** for an unfinished entry. Recovered text stays in History.
+After audio starts, a gap of about a second triggers a reconnect, up to three attempts. Silence still delivers samples. Audio lost during a hardware disconnect cannot be recovered. Sleep, a locked screen or failed reconnection stops the session and copies the text recognized so far. After an unexpected exit, Voxt tries to recover saved audio at the next launch. Choose **Retry Recording Recovery** for an unfinished entry. Recovered text stays in History.
 
 ~~~text
 ~/Library/Application Support/Voxt Local/

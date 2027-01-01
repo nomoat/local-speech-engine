@@ -394,6 +394,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.notice("Could not save history. Audio kept.")
                 return
             }
+            let copy = UserDefaults.standard.bool(forKey: AppPreferenceKey.autoCopyWhenNoFocusedInput)
             if result.missing > 0 {
                 self.notice("Recovery pending. Retry from the menu bar.")
             } else if startFailed {
@@ -402,11 +403,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.notice("Microphone connection canceled")
             } else if result.text.isEmpty {
                 self.notice(canceled ? "Canceled" : stopped ? "Recording stopped. No speech detected." : "No speech detected")
+            } else if canceled {
+                self.notice("Canceled. Transcript saved in History.", success: true)
             } else if stopped {
-                self.notice(canceled ? "Canceled. Transcript saved in History." : "Interrupted. Transcript saved in History.",
-                            success: true)
+                self.notice(copy && TextDelivery.copy(result.text) ? "Interrupted. Copied. Press ⌘V to paste."
+                            : "Interrupted. Transcript saved in History.", success: true)
             } else {
-                let copy = UserDefaults.standard.bool(forKey: AppPreferenceKey.autoCopyWhenNoFocusedInput)
                 let message = self.destination?.deliver(result.text, copyIfNeeded: copy) ?? "Saved in History"
                 let ms = self.milliseconds(since: stoppedAt)
                 self.timing.notice("finish_ms=\(ms, privacy: .public)")
@@ -418,11 +420,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func frontmostChanged(_ note: Notification) {
         guard phase == .recording || phase == .finishing, let target = destination?.pid,
               let active = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-        if active.processIdentifier != target { destination = nil }
+        if active.processIdentifier != target { destination?.leave() }
     }
 
     @objc private func interrupt() {
-        destination = nil
+        destination?.leave()
         stop(interrupted: true)
     }
 
