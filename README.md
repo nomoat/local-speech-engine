@@ -69,6 +69,7 @@ The [voice detector](vad/) decides when speech starts and ends. The [streaming e
 
 - [Model capabilities](docs/MODEL_CAPABILITIES.md) includes optional entity extraction and input limits.
 - [Engine design](solution/DESIGN.md) describes the encoder, decoder, and packed arithmetic. See the [network diagram](safetensors-demo/network.svg) and [MLX and ONNX examples](safetensors-demo/).
+- [Linux server](linux/) runs both recognizers on an x86-64 processor for a client on the Mac. This is an experiment.
 - [VoiceLocalASR](apple/VoiceLocalASR/) provides an arm64 iOS library. [Core ML experiments](apple/CoreMLEncoder/) explore stateful encoding and [starting on the CPU during model loading](apple/CoreMLEncoder/EarlyVoice/).
 - [Model files](assets/model/README.md) lists local paths and environment variables.
 

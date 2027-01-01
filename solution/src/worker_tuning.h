@@ -5,6 +5,9 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#elif defined(__linux__)
+#include <algorithm>
+#include <cstdlib>
 #endif
 
 namespace asr {
@@ -55,7 +58,18 @@ inline int projectionWorkers() {
 }
 #else
 inline thread_local bool catchingUp = false;
+#if defined(__linux__)
+// A server shares its cores. ASR_THREADS sets the threads of each projection.
+inline int workerCount() {
+    static const int count = [] {
+        const char* value = std::getenv("ASR_THREADS");
+        return value ? std::clamp(std::atoi(value), 1, 8) : 4;
+    }();
+    return count;
+}
+#else
 inline int workerCount() { return 4; }
+#endif
 inline int projectionWorkers() { return workerCount(); }
 #endif
 
